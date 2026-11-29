@@ -497,11 +497,20 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        // 原生设备弹窗还开着: 先关它, 不往下走页面回退。
         if (sheetWv != null && sheetWv.getParent() != null) {
             hideSheet();
             return;
         }
-        if (contentWv.canGoBack()) contentWv.goBack();
-        else super.onBackPressed();
+        // 先交给电视 H5 按自己的层级回退(关最上层弹层 → 退文件夹视图); 钩子返回 true 表示页面
+        // 已经消费这次返回, 外壳不再动作; 返回 false 才退回 WebView 历史栈, 没历史就退出 App。
+        contentWv.evaluateJavascript("(window.__aerialBack && window.__aerialBack())", new ValueCallback<String>() {
+            @Override
+            public void onReceiveValue(String value) {
+                if ("true".equalsIgnoreCase(value)) return;
+                if (contentWv.canGoBack()) contentWv.goBack();
+                else finish();
+            }
+        });
     }
 }
