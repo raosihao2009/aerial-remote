@@ -18,27 +18,23 @@ max-height:88%;overflow-y:auto}
 h3{text-align:center;font-size:17px;font-weight:600;margin:0 0 16px;color:var(--label)}
 .list{background:var(--card);border-radius:12px;overflow:hidden}
 .list+.list{margin-top:10px}
-.item{position:relative;display:flex;align-items:center;gap:12px;width:100%;min-height:48px;padding:11px 16px;
-border:0;background:none;text-align:left;font-size:16px;color:var(--label);font-family:inherit;
-transition:background-color .2s ease;cursor:pointer}
-.item+.item::before{content:"";position:absolute;top:0;left:16px;right:0;height:.5px;background:var(--sep)}
-.item:active{background:var(--fill);transition-duration:0s}
-.item.center{justify-content:center;font-weight:500}
-.item.tint{color:var(--tint)}
-.item.danger{color:var(--danger)}
-.item.strong{font-weight:600}
-.item:disabled{color:var(--tertiary)}
-.item:disabled:active{background:none}
 .ptitle{padding:14px 16px 2px;font-size:17px;font-weight:600;color:var(--label)}
 .pdesc{padding:5px 16px 0;font-size:13px;color:var(--secondary);line-height:1.4}
 .field{padding:12px 16px 14px}
 input{width:100%;border:0;background:none;outline:none;font-size:16px;color:var(--label);
 padding:13px 16px;border-radius:10px;background:var(--fill);font-family:inherit}
 input::placeholder{color:var(--tertiary)}
-/* 只有一颗确定按钮时: 不套白卡气泡, 按钮独立成一条。 */
-.btn-alone{border:0;background:var(--card);border-radius:12px;width:100%;padding:14px;font-size:16px;
-font-weight:600;color:var(--tint);cursor:pointer;font-family:inherit}
-/* 按钮气泡包在 #btnBox 里, 不命中 `.list+.list` 的相邻间距, 这里单独补上与上方信息卡的间距。 */
+/* 操作按钮: 白底圆角独立按钮, 与电视端 `.pact` 同一套新风格, 不再用列表条目/分隔线样式。 */
+.pact{appearance:none;border:0;border-radius:10px;background:var(--card);color:var(--tint);
+display:block;box-sizing:border-box;width:100%;padding:13px 10px;font-size:16px;font-weight:600;
+text-align:center;line-height:1.25;text-decoration:none;cursor:pointer;font-family:inherit;
+box-shadow:inset 0 0 0 .5px rgba(60,60,67,.10),0 1px 2px rgba(0,0,0,.05),0 2px 6px rgba(0,0,0,.06);
+transition:background-color .15s ease,box-shadow .15s ease}
+.pact:active{background:var(--fill)}
+.pact:disabled{opacity:.55}
+.pact.danger{color:var(--danger)}
+.pact+.pact{margin-top:10px}
+/* 按钮区与上方信息卡的间距。 */
 #btnBox{margin-top:10px}
 </style></head><body>
 <div class="scrim" id="scrim"></div>
@@ -94,22 +90,19 @@ function hide(){
   document.getElementById('sheet').classList.remove('open');
   setTimeout(function(){Android.close();},220);
 }
-// 按钮区: 编辑态「确定」「从列表删除」收进同一张气泡; 仅「确定」时按钮独立、不套气泡。
+// 按钮区: 确定与删除各自独立成 `.pact` 白底圆角按钮, 纵向排列, 不再套白卡/分隔线。
 function buildButtons(){
   var box=document.getElementById('btnBox');box.innerHTML='';
   var okBtn=document.createElement('button');
-  okBtn.className='item center strong tint';okBtn.id='ok';okBtn.textContent='确定';
+  okBtn.className='pact';okBtn.id='ok';okBtn.textContent='确定';
   if(mode==='edit'){
-    var list=document.createElement('div');list.className='list';
     var del=document.createElement('button');
-    del.className='item center danger';del.textContent='从列表删除';
+    del.className='pact danger';del.textContent='从列表删除';
     del.addEventListener('click',function(){Android.remove(P.url);hide();});
-    list.appendChild(okBtn);list.appendChild(del);box.appendChild(list);
+    box.appendChild(okBtn);box.appendChild(del);
     ok=okBtn;
   }else{
-    var alone=document.createElement('button');
-    alone.className='btn-alone';alone.id='ok';alone.textContent='确定';
-    box.appendChild(alone);ok=alone;
+    box.appendChild(okBtn);ok=okBtn;
   }
 }
 buildButtons();
