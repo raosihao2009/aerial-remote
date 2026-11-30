@@ -38,6 +38,8 @@ input::placeholder{color:var(--tertiary)}
 /* 只有一颗确定按钮时: 不套白卡气泡, 按钮独立成一条。 */
 .btn-alone{border:0;background:var(--card);border-radius:12px;width:100%;padding:14px;font-size:16px;
 font-weight:600;color:var(--tint);cursor:pointer;font-family:inherit}
+/* 按钮气泡包在 #btnBox 里, 不命中 `.list+.list` 的相邻间距, 这里单独补上与上方信息卡的间距。 */
+#btnBox{margin-top:10px}
 </style></head><body>
 <div class="scrim" id="scrim"></div>
 <div class="sheet" id="sheet">
