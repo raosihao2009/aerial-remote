@@ -277,17 +277,24 @@ public class MainActivity extends Activity {
      */
     private void setBarDim(boolean on, boolean withMask) {
         h5SheetOpen = on;
-        if (barColorAnim != null) barColorAnim.cancel();
-        int from = getWindow().getStatusBarColor();
-        int to = on ? BAR_DARK : BAR_LIGHT;
-        barColorAnim = ValueAnimator.ofObject(new ArgbEvaluator(), from, to);
-        barColorAnim.setDuration(on ? 300 : 200);
-        barColorAnim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
-            @Override public void onAnimationUpdate(ValueAnimator a) {
-                getWindow().setStatusBarColor((Integer) a.getAnimatedValue());
-            }
-        });
-        barColorAnim.start();
+        if (withMask) {
+            // 电视 H5 弹窗: 状态栏底色走渐变动画, 时长对齐网页 .scrim (开 300ms/关 200ms)。
+            if (barColorAnim != null) barColorAnim.cancel();
+            int from = getWindow().getStatusBarColor();
+            int to = on ? BAR_DARK : BAR_LIGHT;
+            barColorAnim = ValueAnimator.ofObject(new ArgbEvaluator(), from, to);
+            barColorAnim.setDuration(on ? 300 : 200);
+            barColorAnim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                @Override public void onAnimationUpdate(ValueAnimator a) {
+                    getWindow().setStatusBarColor((Integer) a.getAnimatedValue());
+                }
+            });
+            barColorAnim.start();
+        } else {
+            // 原生设备弹窗: 状态栏直接切到目标色, 不跑渐变, 避免状态栏比设备栏 scrim 慢半拍的滞后感。
+            if (barColorAnim != null) barColorAnim.cancel();
+            getWindow().setStatusBarColor(on ? BAR_DARK : BAR_LIGHT);
+        }
 
         if (!withMask || dimMask == null) return;
         dimMask.animate().cancel();
