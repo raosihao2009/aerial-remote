@@ -1,7 +1,5 @@
 package app.orchard.remote;
 
-import android.animation.ArgbEvaluator;
-import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -26,9 +24,8 @@ import org.json.JSONObject;
 public class MainActivity extends Activity {
     /** B 站手机客户端的包名。 */
     private static final String BILI = "tv.danmaku.bili";
-    /** 状态栏底色: 默认与设备栏同款近白, 压暗时切遮罩灰。 */
+    /** 状态栏底色: 平时与设备栏同款近白; 压暗不靠变色, 改由顶部遮罩叠加, 与设备栏同一模型。 */
     private static final int BAR_LIGHT = 0xFFF9F9F9;
-    private static final int BAR_DARK = 0xFFADADAD;
 
     private FrameLayout root;
     private WebView contentWv;
@@ -36,8 +33,8 @@ public class MainActivity extends Activity {
     private WebView sheetWv;
     /** 盖在顶部设备栏上的压暗遮罩, 与网页遮罩同色; 弹窗打开时显示。 */
     private View dimMask;
-    /** 状态栏底色插值动画, 避免压黑/恢复时硬切一跳。 */
-    private ValueAnimator barColorAnim;
+    /** 盖在系统状态栏上的压暗遮罩, 与设备栏遮罩同色同时长, 保证两处压暗后是同一种灰。 */
+    private View dimStatusMask;
     private SharedPreferences sp;
     private ValueCallback<Uri[]> fileCb;
     private String sheetMode = "add";
@@ -170,6 +167,13 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
         dimMask.setVisibility(View.GONE);
         root.addView(dimMask, mmp);
+        // 状态栏遮罩挂在 DecorView 顶部, 高度取系统状态栏高度; 与设备栏遮罩同色同动画。
+        dimStatusMask = new View(this);
+        dimStatusMask.setBackgroundColor(0x52000000);
+        dimStatusMask.setVisibility(View.GONE);
+        ViewGroup decor = (ViewGroup) getWindow().getDecorView();
+        decor.addView(dimStatusMask, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, statusBarHeight()));
 
         setContentView(root);
     }
@@ -252,33 +256,34 @@ public class MainActivity extends Activity {
 
     /**
      * 弹窗开合时压暗/还原原生系统状态栏与顶部设备栏。电视 H5 经 Android.dim 桥通知:
-     * 弹窗打开 → 状态栏压成遮罩灰、设备栏遮罩随网页灰罩一同淡入; 末层关闭 → 随灰罩淡出后回白底。
-     * 状态栏底色用属性动画插值过渡, 设备栏遮罩用透明度动画, 时长都对齐网页 .scrim 节奏
-     * (开 300ms / 关 200ms), 避免壳栏位比灰罩快半拍或硬切一跳。
+     * 弹窗打开 → 状态栏遮罩与设备栏遮罩随网页灰罩一同淡入; 末层关闭 → 随灰罩淡出后回白底。
+     * 两处遮罩同色(黑 32%)同时长(开 300ms / 关 200ms), 压暗后是同一种灰, 不再出现深浅分界。
      */
     private void setBarDim(boolean on) {
-        if (barColorAnim != null) barColorAnim.cancel();
-        int from = getWindow().getStatusBarColor();
-        int to = on ? BAR_DARK : BAR_LIGHT;
-        barColorAnim = ValueAnimator.ofObject(new ArgbEvaluator(), from, to);
-        barColorAnim.setDuration(on ? 300 : 200);
-        barColorAnim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
-            @Override public void onAnimationUpdate(ValueAnimator a) {
-                getWindow().setStatusBarColor((Integer) a.getAnimatedValue());
-            }
-        });
-        barColorAnim.start();
-        if (dimMask == null) return;
-        dimMask.animate().cancel();
+        if (dimMask != null) dimMask.animate().cancel();
+        if (dimStatusMask != null) dimStatusMask.animate().cancel();
+        showMask(dimMask, on);
+        showMask(dimStatusMask, on);
+    }
+
+    private void showMask(View mask, boolean on) {
+        if (mask == null) return;
         if (on) {
-            dimMask.setVisibility(View.VISIBLE);
-            dimMask.setAlpha(0f);
-            dimMask.animate().alpha(1f).setDuration(300).start();
+            mask.setVisibility(View.VISIBLE);
+            mask.setAlpha(0f);
+            mask.animate().alpha(1f).setDuration(300).start();
         } else {
-            dimMask.animate().alpha(0f).setDuration(200).withEndAction(new Runnable() {
-                @Override public void run() { dimMask.setVisibility(View.GONE); }
+            mask.animate().alpha(0f).setDuration(200).withEndAction(new Runnable() {
+                @Override public void run() { mask.setVisibility(View.GONE); }
             }).start();
         }
+    }
+
+    /** 系统状态栏高度(px), 取不到时回退 24dp。 */
+    private int statusBarHeight() {
+        int resId = getResources().getIdentifier("status_bar_height", "dimen", "android");
+        if (resId > 0) return getResources().getDimensionPixelSize(resId);
+        return dp(24);
     }
 
     /**
