@@ -9,6 +9,7 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
+import android.view.HapticFeedbackConstants;
 import android.view.ViewGroup;
 import android.webkit.DownloadListener;
 import android.webkit.GeolocationPermissions;
@@ -277,24 +278,17 @@ public class MainActivity extends Activity {
      */
     private void setBarDim(boolean on, boolean withMask) {
         h5SheetOpen = on;
-        if (withMask) {
-            // 电视 H5 弹窗: 状态栏底色走渐变动画, 时长对齐网页 .scrim (开 300ms/关 200ms)。
-            if (barColorAnim != null) barColorAnim.cancel();
-            int from = getWindow().getStatusBarColor();
-            int to = on ? BAR_DARK : BAR_LIGHT;
-            barColorAnim = ValueAnimator.ofObject(new ArgbEvaluator(), from, to);
-            barColorAnim.setDuration(on ? 300 : 200);
-            barColorAnim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
-                @Override public void onAnimationUpdate(ValueAnimator a) {
-                    getWindow().setStatusBarColor((Integer) a.getAnimatedValue());
-                }
-            });
-            barColorAnim.start();
-        } else {
-            // 原生设备弹窗: 状态栏直接切到目标色, 不跑渐变, 避免状态栏比设备栏 scrim 慢半拍的滞后感。
-            if (barColorAnim != null) barColorAnim.cancel();
-            getWindow().setStatusBarColor(on ? BAR_DARK : BAR_LIGHT);
-        }
+        if (barColorAnim != null) barColorAnim.cancel();
+        int from = getWindow().getStatusBarColor();
+        int to = on ? BAR_DARK : BAR_LIGHT;
+        barColorAnim = ValueAnimator.ofObject(new ArgbEvaluator(), from, to);
+        barColorAnim.setDuration(on ? 300 : 200);
+        barColorAnim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override public void onAnimationUpdate(ValueAnimator a) {
+                getWindow().setStatusBarColor((Integer) a.getAnimatedValue());
+            }
+        });
+        barColorAnim.start();
 
         if (!withMask || dimMask == null) return;
         dimMask.animate().cancel();
@@ -571,6 +565,19 @@ public class MainActivity extends Activity {
         @android.webkit.JavascriptInterface
         public void dim(final boolean on) {
             runOnUiThread(new Runnable() { public void run() { setBarDim(on); } });
+        }
+
+        /** 网格卡片长按抬起时的原生触感反馈(长按振动), 不依赖 WebView 的 navigator.vibrate 权限实现。 */
+        @android.webkit.JavascriptInterface
+        public void haptic() {
+            runOnUiThread(new Runnable() {
+                public void run() {
+                    try {
+                        root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS,
+                                HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+                    } catch (Exception ignored) { }
+                }
+            });
         }
     }
 
