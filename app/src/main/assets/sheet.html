@@ -127,17 +127,24 @@ ok.addEventListener('click',function(){
   hide();
 });
 document.getElementById('scrim').addEventListener('click',hide);
-var sy=0,dy=0,sheet=document.getElementById('sheet'),grab=document.getElementById('grab');
-grab.addEventListener('touchstart',function(e){sy=e.touches[0].clientY;sheet.style.transition='none';},{passive:true});
-grab.addEventListener('touchmove',function(e){
-  dy=Math.max(0,e.touches[0].clientY-sy);
-  sheet.style.transform='translateY('+dy+'px)';
+var sy=0,dy=0,startTop=0,dragging=false,sheet=document.getElementById('sheet'),grab=document.getElementById('grab');
+// 下拉关闭: 把手势从把手条扩到整张弹层; 点在输入框/按钮上不触发, 内容还没滚到顶时交回原生滚动。
+function pullable(t){ return !t.closest('input,button'); }
+sheet.addEventListener('touchstart',function(e){
+  if(!pullable(e.target))return;
+  sy=e.touches[0].clientY; startTop=sheet.scrollTop; dragging=false;
+  sheet.style.transition='none';
 },{passive:true});
-grab.addEventListener('touchend',function(){
+sheet.addEventListener('touchmove',function(e){
+  if(!pullable(e.target)||startTop>0)return;
+  var y=e.touches[0].clientY; dy=Math.max(0,y-sy);
+  if(dy>0){dragging=true; sheet.style.transform='translateY('+dy+'px)';}
+},{passive:true});
+sheet.addEventListener('touchend',function(){
   sheet.style.transition='';
-  if(dy>80){sheet.style.transform='';hide();}
+  if(dragging&&dy>80){sheet.style.transform='';hide();}
   else{sheet.style.transform='';}
-  dy=0;
+  dy=0;dragging=false;
 });
 setTimeout(show,30);
 </script></body></html>

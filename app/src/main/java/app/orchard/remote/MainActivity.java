@@ -380,6 +380,8 @@ public class MainActivity extends Activity {
             root.addView(sheetWv, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
+        // 原生设备弹窗同样压暗顶部设备栏与状态栏, 与电视 H5 弹窗一致。
+        setBarDim(true);
     }
 
     private void showError(int code) {
@@ -421,6 +423,7 @@ public class MainActivity extends Activity {
         if (sheetWv != null && sheetWv.getParent() != null) {
             root.removeView(sheetWv);
         }
+        setBarDim(false);
     }
 
     private void addDevice(String url, String name) {
