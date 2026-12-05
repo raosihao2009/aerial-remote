@@ -37,6 +37,8 @@ public class MainActivity extends Activity {
     private WebView sheetWv;
     /** 盖在顶部设备栏上的压暗遮罩, 与网页遮罩同色; 弹窗打开时显示。 */
     private View dimMask;
+    /** 电视 H5 当前是否有弹窗打开; 打开期间设备栏与顶部遮罩点击一律转为关闭弹窗, 不切换设备。 */
+    private boolean h5SheetOpen = false;
     /** 状态栏底色插值动画。 */
     private ValueAnimator barColorAnim;
     private SharedPreferences sp;
@@ -167,6 +169,12 @@ public class MainActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
         dimMask = new View(this);
         dimMask.setBackgroundColor(0x52000000); // 黑 32%, 与网页 .scrim 同色
+        // 遮罩本身要消费触摸: 弹窗打开时点顶部设备栏/状态栏区域不穿透到下方标签, 而是关闭 H5 弹窗。
+        dimMask.setClickable(true);
+        dimMask.setFocusable(true);
+        dimMask.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { closeH5Sheet(); }
+        });
         FrameLayout.LayoutParams mmp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
         dimMask.setVisibility(View.GONE);
@@ -257,6 +265,7 @@ public class MainActivity extends Activity {
      * 状态栏压暗灰取设备栏遮罩后的结果色, 两处压暗后是同一种灰; 时长对齐网页 .scrim (开 300ms/关 200ms)。
      */
     private void setBarDim(boolean on) {
+        h5SheetOpen = on;
         if (barColorAnim != null) barColorAnim.cancel();
         int from = getWindow().getStatusBarColor();
         int to = on ? BAR_DARK : BAR_LIGHT;
@@ -280,6 +289,16 @@ public class MainActivity extends Activity {
                 @Override public void run() { dimMask.setVisibility(View.GONE); }
             }).start();
         }
+    }
+
+    /** 通知电视 H5 关闭最上层弹窗(回退一层); 由顶部遮罩或被拦截的设备栏点击触发。 */
+    private void closeH5Sheet() {
+        if (!h5SheetOpen) return;
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                contentWv.evaluateJavascript("(window.__aerialBack && window.__aerialBack())", null);
+            }
+        });
     }
 
     /**
@@ -476,18 +495,18 @@ public class MainActivity extends Activity {
 
         @android.webkit.JavascriptInterface
         public void openUrl(final String url) {
-            runOnUiThread(new Runnable() { public void run() { open(url); } });
+            runOnUiThread(new Runnable() { public void run() { if (h5SheetOpen) { closeH5Sheet(); return; } open(url); } });
         }
 
         @android.webkit.JavascriptInterface
         public void add() {
-            runOnUiThread(new Runnable() { public void run() { showSheet("add", "", ""); } });
+            runOnUiThread(new Runnable() { public void run() { if (h5SheetOpen) { closeH5Sheet(); return; } showSheet("add", "", ""); } });
         }
 
         @android.webkit.JavascriptInterface
         public void rename(final String url, final String name) {
             runOnUiThread(new Runnable() {
-                public void run() { showSheet("edit", url, name); }
+                public void run() { if (h5SheetOpen) { closeH5Sheet(); return; } showSheet("edit", url, name); }
             });
         }
     }
