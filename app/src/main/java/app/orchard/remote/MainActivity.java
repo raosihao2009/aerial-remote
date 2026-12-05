@@ -29,6 +29,8 @@ public class MainActivity extends Activity {
     private WebView contentWv;
     private WebView tabsWv;
     private WebView sheetWv;
+    /** 盖在顶部设备栏上的压暗遮罩, 与网页遮罩同色; 弹窗打开时显示。 */
+    private View dimMask;
     private SharedPreferences sp;
     private ValueCallback<Uri[]> fileCb;
     private String sheetMode = "add";
@@ -152,6 +154,16 @@ public class MainActivity extends Activity {
         root.addView(tabsWv, tlp);
         tabsWv.loadUrl("file:///android_asset/tabs.html");
 
+        // 浅色外壳: 状态栏默认白底深图标; 设备栏压暗遮罩先隐藏, 弹窗开合由 setBarDim 控制。
+        getWindow().setStatusBarColor(0xFFFFFFFF);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        dimMask = new View(this);
+        dimMask.setBackgroundColor(0x52000000); // 黑 32%, 与网页 .scrim 同色
+        FrameLayout.LayoutParams mmp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
+        dimMask.setVisibility(View.GONE);
+        root.addView(dimMask, mmp);
+
         setContentView(root);
     }
 
@@ -229,6 +241,15 @@ public class MainActivity extends Activity {
 
     private int dp(int v) {
         return (int) (v * getResources().getDisplayMetrics().density);
+    }
+
+    /**
+     * 弹窗开合时压暗/还原原生系统状态栏与顶部设备栏。电视 H5 经 Android.dim 桥通知:
+     * 弹窗打开 → 状态栏压成遮罩灰、设备栏盖一层同色遮罩; 末层关闭 → 回到白底。
+     */
+    private void setBarDim(boolean on) {
+        getWindow().setStatusBarColor(on ? 0xFFADADAD : 0xFFFFFFFF);
+        if (dimMask != null) dimMask.setVisibility(on ? View.VISIBLE : View.GONE);
     }
 
     /**
@@ -474,6 +495,12 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 public void run() { showSheet("edit", url, nameOf(url)); }
             });
+        }
+
+        /** 电视 H5 弹窗开合通知外壳压暗/还原状态栏与设备栏。 */
+        @android.webkit.JavascriptInterface
+        public void dim(final boolean on) {
+            runOnUiThread(new Runnable() { public void run() { setBarDim(on); } });
         }
     }
 
