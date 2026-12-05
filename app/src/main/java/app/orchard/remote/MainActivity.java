@@ -154,8 +154,8 @@ public class MainActivity extends Activity {
         root.addView(tabsWv, tlp);
         tabsWv.loadUrl("file:///android_asset/tabs.html");
 
-        // 浅色外壳: 状态栏默认白底深图标; 设备栏压暗遮罩先隐藏, 弹窗开合由 setBarDim 控制。
-        getWindow().setStatusBarColor(0xFFFFFFFF);
+        // 浅色外壳: 状态栏默认与设备栏同款近白底、深图标; 设备栏压暗遮罩先隐藏, 弹窗开合由 setBarDim 控制。
+        getWindow().setStatusBarColor(0xFFF9F9F9);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
         dimMask = new View(this);
         dimMask.setBackgroundColor(0x52000000); // 黑 32%, 与网页 .scrim 同色
@@ -245,11 +245,22 @@ public class MainActivity extends Activity {
 
     /**
      * 弹窗开合时压暗/还原原生系统状态栏与顶部设备栏。电视 H5 经 Android.dim 桥通知:
-     * 弹窗打开 → 状态栏压成遮罩灰、设备栏盖一层同色遮罩; 末层关闭 → 回到白底。
+     * 弹窗打开 → 状态栏压成遮罩灰、设备栏遮罩随网页灰罩一同淡入; 末层关闭 → 随灰罩淡出后回白底。
+     * 遮罩用透明度动画对齐网页 .scrim 的过渡节奏(开 300ms / 关 200ms), 避免壳栏位比灰罩快半拍。
      */
     private void setBarDim(boolean on) {
-        getWindow().setStatusBarColor(on ? 0xFFADADAD : 0xFFFFFFFF);
-        if (dimMask != null) dimMask.setVisibility(on ? View.VISIBLE : View.GONE);
+        getWindow().setStatusBarColor(on ? 0xFFADADAD : 0xFFF9F9F9);
+        if (dimMask == null) return;
+        dimMask.animate().cancel();
+        if (on) {
+            dimMask.setVisibility(View.VISIBLE);
+            dimMask.setAlpha(0f);
+            dimMask.animate().alpha(1f).setDuration(300).start();
+        } else {
+            dimMask.animate().alpha(0f).setDuration(200).withEndAction(new Runnable() {
+                @Override public void run() { dimMask.setVisibility(View.GONE); }
+            }).start();
+        }
     }
 
     /**
