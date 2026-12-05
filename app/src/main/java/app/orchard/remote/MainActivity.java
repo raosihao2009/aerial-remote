@@ -264,7 +264,18 @@ public class MainActivity extends Activity {
      * 弹窗打开 → 状态栏底色插值到压暗灰、设备栏遮罩随网页灰罩一同淡入; 末层关闭 → 淡出后回白底。
      * 状态栏压暗灰取设备栏遮罩后的结果色, 两处压暗后是同一种灰; 时长对齐网页 .scrim (开 300ms/关 200ms)。
      */
-    private void setBarDim(boolean on) {
+    private void setBarDim(boolean on) { setBarDim(on, true); }
+
+    /**
+     * 弹窗开合时压暗/还原原生系统状态栏底色, 并按需压暗顶部设备栏遮罩。电视 H5 经 Android.dim 桥通知:
+     * 弹窗打开 → 状态栏底色插值到压暗灰、设备栏遮罩随网页灰罩一同淡入; 末层关闭 → 淡出后回白底。
+     * 状态栏压暗灰取设备栏遮罩后的结果色, 两处压暗后是同一种灰; 时长对齐网页 .scrim (开 300ms/关 200ms)。
+     *
+     * @param withMask 电视 H5 弹窗的网页灰罩只压内容页、盖不到设备栏, 需原生 mask 补压设备栏, 传 true;
+     *                 原生设备编辑弹窗(sheet.html)自带全屏 scrim 已压暗设备栏, 不再叠原生 mask,
+     *                 否则设备栏被 scrim + mask 双层压暗过度, 传 false。
+     */
+    private void setBarDim(boolean on, boolean withMask) {
         h5SheetOpen = on;
         if (barColorAnim != null) barColorAnim.cancel();
         int from = getWindow().getStatusBarColor();
@@ -278,7 +289,7 @@ public class MainActivity extends Activity {
         });
         barColorAnim.start();
 
-        if (dimMask == null) return;
+        if (!withMask || dimMask == null) return;
         dimMask.animate().cancel();
         if (on) {
             dimMask.setVisibility(View.VISIBLE);
@@ -380,8 +391,8 @@ public class MainActivity extends Activity {
             root.addView(sheetWv, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
-        // 原生设备弹窗同样压暗顶部设备栏与状态栏, 与电视 H5 弹窗一致。
-        setBarDim(true);
+        // 原生设备弹窗: sheet.html 自带全屏 scrim 已压暗设备栏, 只压状态栏, 不再叠设备栏原生遮罩(避免双层压暗)。
+        setBarDim(true, false);
     }
 
     private void showError(int code) {
@@ -423,7 +434,7 @@ public class MainActivity extends Activity {
         if (sheetWv != null && sheetWv.getParent() != null) {
             root.removeView(sheetWv);
         }
-        setBarDim(false);
+        setBarDim(false, false);
     }
 
     private void addDevice(String url, String name) {
