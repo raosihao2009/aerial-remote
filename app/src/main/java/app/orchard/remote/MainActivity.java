@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.View;
 import android.view.HapticFeedbackConstants;
 import android.view.ViewGroup;
@@ -42,6 +43,8 @@ public class MainActivity extends Activity {
     private boolean h5SheetOpen = false;
     /** 状态栏底色插值动画。 */
     private ValueAnimator barColorAnim;
+    /** 上一次原生长按触感的时间戳, 用于防抖, 避免同一长按窗口内连发反馈。 */
+    private long lastHapticAt = 0L;
     private SharedPreferences sp;
     private ValueCallback<Uri[]> fileCb;
     private String sheetMode = "add";
@@ -570,6 +573,9 @@ public class MainActivity extends Activity {
         /** 网格卡片长按抬起时的原生触感反馈(长按振动), 不依赖 WebView 的 navigator.vibrate 权限实现。 */
         @android.webkit.JavascriptInterface
         public void haptic() {
+            long now = SystemClock.uptimeMillis();
+            if (now - lastHapticAt < 250) return;   // 防抖: 250ms 内重复调用只放一次
+            lastHapticAt = now;
             runOnUiThread(new Runnable() {
                 public void run() {
                     try {
