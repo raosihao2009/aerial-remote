@@ -658,11 +658,14 @@ public class MainActivity extends Activity {
 
         /** 网格卡片长按抬起时的振动反馈: 直驱系统振动器, 不走视图触感反馈(后者受系统触感开关/ROM 策略影响可能不触发)。 */
         @android.webkit.JavascriptInterface
-        public void haptic() {
+        public void haptic(String src) {
             long now = SystemClock.uptimeMillis();
-            if (now - lastHapticAt < 250) return;   // 防抖: 250ms 内重复调用只放一次
+            long gap = now - lastHapticAt;
+            boolean throttled = gap < 250;
+            // 打点保留被防抖吞掉的调用, 便于定位连发来源与间隔。
+            trace("HAPTIC", "src=" + (src == null ? "?" : src) + " gap=" + gap + "ms" + (throttled ? " throttled" : " fire"));
+            if (throttled) return;
             lastHapticAt = now;
-            trace("HAPTIC", "fire");
             runOnUiThread(new Runnable() {
                 public void run() {
                     if (vibrator == null || !vibrator.hasVibrator()) return;
