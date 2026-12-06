@@ -1,6 +1,7 @@
 package app.orchard.remote;
 
 import android.animation.ArgbEvaluator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Intent;
@@ -25,6 +26,9 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
+import java.util.List;
+
 public class MainActivity extends Activity {
     /** B 站手机客户端的包名。 */
     private static final String BILI = "tv.danmaku.bili";
@@ -45,6 +49,16 @@ public class MainActivity extends Activity {
     private ValueAnimator barColorAnim;
     /** 上一次原生长按触感的时间戳, 用于防抖, 避免同一长按窗口内连发反馈。 */
     private long lastHapticAt = 0L;
+    /** 状态栏/弹窗开合时序打点的环形缓冲, 供桥回传给诊断面板排查滞后根因。 */
+    private final List<String> barTrace = new ArrayList<>();
+
+    /** 记一条时序打点: 进内存缓冲(截断 60 条)并同时写 logcat。 */
+    private void trace(String tag, String msg) {
+        String line = SystemClock.uptimeMillis() + " [" + tag + "] " + msg;
+        barTrace.add(line);
+        if (barTrace.size() > 60) barTrace.remove(0);
+        android.util.Log.i("AerialBar", line);
+    }
     private SharedPreferences sp;
     private ValueCallback<Uri[]> fileCb;
     private String sheetMode = "add";
@@ -280,18 +294,36 @@ public class MainActivity extends Activity {
      *                 否则设备栏被 scrim + mask 双层压暗过度, 传 false。
      */
     private void setBarDim(boolean on, boolean withMask) {
+        final long t0 = SystemClock.uptimeMillis();
         h5SheetOpen = on;
         if (barColorAnim != null) barColorAnim.cancel();
         int from = getWindow().getStatusBarColor();
         int to = on ? BAR_DARK : BAR_LIGHT;
+        trace("BAR", "enter on=" + on + " mask=" + withMask + " from=#" + Integer.toHexString(from)
+                + " to=#" + Integer.toHexString(to) + " dur=" + (on ? 300 : 200) + "ms");
         barColorAnim = ValueAnimator.ofObject(new ArgbEvaluator(), from, to);
         barColorAnim.setDuration(on ? 300 : 200);
+        final boolean[] firstFrame = {true};
         barColorAnim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
             @Override public void onAnimationUpdate(ValueAnimator a) {
                 getWindow().setStatusBarColor((Integer) a.getAnimatedValue());
+                if (firstFrame[0]) {
+                    firstFrame[0] = false;
+                    trace("BAR", "first frame +" + (SystemClock.uptimeMillis() - t0) + "ms");
+                }
+            }
+        });
+        barColorAnim.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(ValueAnimator a) {
+                trace("BAR", "anim end +" + (SystemClock.uptimeMillis() - t0) + "ms");
             }
         });
         barColorAnim.start();
+        root.post(new Runnable() {
+            @Override public void run() {
+                trace("BAR", "next frame posted +" + (SystemClock.uptimeMillis() - t0) + "ms");
+            }
+        });
 
         if (!withMask || dimMask == null) return;
         dimMask.animate().cancel();
@@ -377,6 +409,8 @@ public class MainActivity extends Activity {
     }
 
     private void showSheet(String mode, String url, String name) {
+        final long t0 = SystemClock.uptimeMillis();
+        trace("SHEET", "open enter mode=" + mode);
         sheetMode = mode;
         String q = "?mode=" + Uri.encode(mode) + "&url=" + Uri.encode(url == null ? "" : url)
                 + "&name=" + Uri.encode(name == null ? "" : name);
@@ -391,10 +425,12 @@ public class MainActivity extends Activity {
             sheetWv.addJavascriptInterface(new SheetBridge(), "Android");
         }
         sheetWv.loadUrl("file:///android_asset/sheet.html" + q);
+        trace("SHEET", "loadUrl done +" + (SystemClock.uptimeMillis() - t0) + "ms");
         if (sheetWv.getParent() == null) {
             root.addView(sheetWv, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
+        trace("SHEET", "view attached +" + (SystemClock.uptimeMillis() - t0) + "ms");
         // 原生设备弹窗: sheet.html 自带全屏 scrim 已压暗设备栏, 只压状态栏, 不再叠设备栏原生遮罩(避免双层压暗)。
         setBarDim(true, false);
     }
@@ -435,9 +471,12 @@ public class MainActivity extends Activity {
     }
 
     private void hideSheet() {
+        final long t0 = SystemClock.uptimeMillis();
+        trace("SHEET", "close enter");
         if (sheetWv != null && sheetWv.getParent() != null) {
             root.removeView(sheetWv);
         }
+        trace("SHEET", "view detached +" + (SystemClock.uptimeMillis() - t0) + "ms");
         setBarDim(false, false);
     }
 
@@ -567,7 +606,16 @@ public class MainActivity extends Activity {
         /** 电视 H5 弹窗开合通知外壳压暗/还原状态栏与设备栏。 */
         @android.webkit.JavascriptInterface
         public void dim(final boolean on) {
+            trace("H5", "dim bridge on=" + on + " thread=" + Thread.currentThread().getName());
             runOnUiThread(new Runnable() { public void run() { setBarDim(on); } });
+        }
+
+        /** 回传壳侧状态栏/弹窗开合时序打点, 供前端诊断面板收集排查滞后根因。 */
+        @android.webkit.JavascriptInterface
+        public String barDiag() {
+            StringBuilder sb = new StringBuilder("--- shell bar trace ---\n");
+            for (String line : barTrace) sb.append(line).append('\n');
+            return sb.toString();
         }
 
         /** 网格卡片长按抬起时的原生触感反馈(长按振动), 不依赖 WebView 的 navigator.vibrate 权限实现。 */
