@@ -77,7 +77,14 @@ public class MainActivity extends Activity {
         sp = getSharedPreferences("devices", MODE_PRIVATE);
         root = new FrameLayout(this);
 
-        contentWv = new WebView(this);
+        contentWv = new WebView(this) {
+            // 触感由前端长按桥直驱 Vibrator 统一提供, 屏蔽 WebView 内部长按叠加的系统触感, 避免一次长按响两声。
+            @Override
+            public boolean performHapticFeedback(int feedbackType, int flags) {
+                trace("HAPTIC-SYS", "type=" + feedbackType + " flags=" + flags);
+                return false;
+            }
+        };
         contentWv.getSettings().setJavaScriptEnabled(true);
         contentWv.getSettings().setDomStorageEnabled(true);
         contentWv.getSettings().setDatabaseEnabled(true);
