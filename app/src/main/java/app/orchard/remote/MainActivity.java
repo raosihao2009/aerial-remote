@@ -618,6 +618,12 @@ public class MainActivity extends Activity {
             return sb.toString();
         }
 
+        /** 回传外壳版本号, 供诊断面板核对壳原生是否为新版。 */
+        @android.webkit.JavascriptInterface
+        public String shellVer() {
+            return BuildConfig.VERSION_NAME + "(" + BuildConfig.VERSION_CODE + ")";
+        }
+
         /** 网格卡片长按抬起时的原生触感反馈(长按振动), 不依赖 WebView 的 navigator.vibrate 权限实现。 */
         @android.webkit.JavascriptInterface
         public void haptic() {
