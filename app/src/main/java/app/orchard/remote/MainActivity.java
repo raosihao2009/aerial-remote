@@ -6,6 +6,8 @@ import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
@@ -621,7 +623,13 @@ public class MainActivity extends Activity {
         /** 回传外壳版本号, 供诊断面板核对壳原生是否为新版。 */
         @android.webkit.JavascriptInterface
         public String shellVer() {
-            return BuildConfig.VERSION_NAME + "(" + BuildConfig.VERSION_CODE + ")";
+            try {
+                PackageInfo pi = MainActivity.this.getPackageManager()
+                        .getPackageInfo(MainActivity.this.getPackageName(), 0);
+                return pi.versionName + "(" + pi.versionCode + ")";
+            } catch (PackageManager.NameNotFoundException e) {
+                return "?";
+            }
         }
 
         /** 网格卡片长按抬起时的原生触感反馈(长按振动), 不依赖 WebView 的 navigator.vibrate 权限实现。 */
