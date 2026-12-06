@@ -86,6 +86,8 @@ function show(){
   document.getElementById('sheet').classList.add('open');
 }
 function hide(){
+  // 淡出一开始就先还原原生状态栏, 不等 220ms 后的 close() 移除视图, 避免状态栏晚亮滞后。
+  try{Android.prepareClose();}catch(e){}
   document.getElementById('scrim').classList.remove('open');
   document.getElementById('sheet').classList.remove('open');
   setTimeout(function(){Android.close();},220);

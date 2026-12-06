@@ -590,6 +590,12 @@ public class MainActivity extends Activity {
         public void close() {
             runOnUiThread(new Runnable() { public void run() { hideSheet(); } });
         }
+
+        /** 网页开始淡出的同一刻先还原状态栏; 不等 220ms 后的 close() 移除视图, 避免状态栏晚亮。 */
+        @android.webkit.JavascriptInterface
+        public void prepareClose() {
+            runOnUiThread(new Runnable() { public void run() { setBarDim(false, false); } });
+        }
     }
 
     public class ErrorBridge {
