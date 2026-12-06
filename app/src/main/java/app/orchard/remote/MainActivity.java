@@ -4,6 +4,7 @@ import android.animation.ArgbEvaluator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
@@ -11,9 +12,11 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Build;
 import android.os.SystemClock;
+import android.os.Vibrator;
+import android.os.VibrationEffect;
 import android.view.View;
-import android.view.HapticFeedbackConstants;
 import android.view.ViewGroup;
 import android.webkit.DownloadListener;
 import android.webkit.GeolocationPermissions;
@@ -51,6 +54,8 @@ public class MainActivity extends Activity {
     private ValueAnimator barColorAnim;
     /** 上一次原生长按触感的时间戳, 用于防抖, 避免同一长按窗口内连发反馈。 */
     private long lastHapticAt = 0L;
+    /** 系统振动器: 直驱马达, 不走视图触感反馈(后者受系统触感开关/ROM 策略影响, 可能不触发)。 */
+    private Vibrator vibrator;
     /** 状态栏/弹窗开合时序打点的环形缓冲, 供桥回传给诊断面板排查滞后根因。 */
     private final List<String> barTrace = new ArrayList<>();
 
@@ -204,6 +209,7 @@ public class MainActivity extends Activity {
         dimMask.setVisibility(View.GONE);
         root.addView(dimMask, mmp);
 
+        vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
         setContentView(root);
     }
 
@@ -650,17 +656,22 @@ public class MainActivity extends Activity {
             }
         }
 
-        /** 网格卡片长按抬起时的原生触感反馈(长按振动), 不依赖 WebView 的 navigator.vibrate 权限实现。 */
+        /** 网格卡片长按抬起时的振动反馈: 直驱系统振动器, 不走视图触感反馈(后者受系统触感开关/ROM 策略影响可能不触发)。 */
         @android.webkit.JavascriptInterface
         public void haptic() {
             long now = SystemClock.uptimeMillis();
             if (now - lastHapticAt < 250) return;   // 防抖: 250ms 内重复调用只放一次
             lastHapticAt = now;
+            trace("HAPTIC", "fire");
             runOnUiThread(new Runnable() {
                 public void run() {
+                    if (vibrator == null || !vibrator.hasVibrator()) return;
                     try {
-                        root.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS,
-                                HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            vibrator.vibrate(VibrationEffect.createOneShot(30, VibrationEffect.DEFAULT_AMPLITUDE));
+                        } else {
+                            vibrator.vibrate(30);
+                        }
                     } catch (Exception ignored) { }
                 }
             });
