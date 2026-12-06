@@ -193,7 +193,11 @@ public class MainActivity extends Activity {
         dimMask.setClickable(true);
         dimMask.setFocusable(true);
         dimMask.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { closeH5Sheet(); }
+            @Override public void onClick(View v) {
+                // 设备弹窗(SHEET)在上则先关它; 否则回退到电视 H5 弹窗关闭。
+                if (sheetWv != null && sheetWv.getParent() != null) hideSheet();
+                else closeH5Sheet();
+            }
         });
         FrameLayout.LayoutParams mmp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
@@ -433,8 +437,10 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
         trace("SHEET", "view attached +" + (SystemClock.uptimeMillis() - t0) + "ms");
+        // 遮罩提到 sheetWv 之上: 设备栏压暗与点击关闭都由原生 mask 承担, 层级不被全屏弹窗盖住。
+        dimMask.bringToFront();
         // 压暗不在原生这边立即起: 等 sheet.html 的 show() 加灰罩同一帧经 dim 桥通知, 与网页 scrim 同帧起、同时长,
-        // 对齐电视 H5 详情弹窗的开合节奏(基准)。原生设备弹窗自带全屏 scrim 已压暗设备栏, 不叠原生遮罩(避免双层压暗)。
+        // 对齐电视 H5 详情弹窗的开合节奏(基准)。设备栏由原生 mask 压, 与状态栏同一条线性动画同速。
     }
 
     private void showError(int code) {
@@ -479,7 +485,7 @@ public class MainActivity extends Activity {
             root.removeView(sheetWv);
         }
         trace("SHEET", "view detached +" + (SystemClock.uptimeMillis() - t0) + "ms");
-        setBarDim(false, false);
+        setBarDim(false, true);
     }
 
     private void addDevice(String url, String name) {
@@ -594,13 +600,13 @@ public class MainActivity extends Activity {
         /** 网页开始淡出的同一刻先还原状态栏; 不等 220ms 后的 close() 移除视图, 避免状态栏晚亮。 */
         @android.webkit.JavascriptInterface
         public void prepareClose() {
-            runOnUiThread(new Runnable() { public void run() { setBarDim(false, false); } });
+            runOnUiThread(new Runnable() { public void run() { setBarDim(false, true); } });
         }
 
-        /** 网页弹层打开的同一帧通知原生压暗状态栏(与电视 H5 的 dim 桥同一模型), 与灰罩同帧起、同时长。 */
+        /** 网页弹层打开的同一帧通知原生压暗状态栏与设备栏 mask(与电视 H5 的 dim 桥同一模型), 同帧起、同时长。 */
         @android.webkit.JavascriptInterface
         public void dim(final boolean on) {
-            runOnUiThread(new Runnable() { public void run() { setBarDim(on, false); } });
+            runOnUiThread(new Runnable() { public void run() { setBarDim(on, true); } });
         }
     }
 
