@@ -433,8 +433,8 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
         trace("SHEET", "view attached +" + (SystemClock.uptimeMillis() - t0) + "ms");
-        // 原生设备弹窗: sheet.html 自带全屏 scrim 已压暗设备栏, 只压状态栏, 不再叠设备栏原生遮罩(避免双层压暗)。
-        setBarDim(true, false);
+        // 压暗不在原生这边立即起: 等 sheet.html 的 show() 加灰罩同一帧经 dim 桥通知, 与网页 scrim 同帧起、同时长,
+        // 对齐电视 H5 详情弹窗的开合节奏(基准)。原生设备弹窗自带全屏 scrim 已压暗设备栏, 不叠原生遮罩(避免双层压暗)。
     }
 
     private void showError(int code) {
@@ -595,6 +595,12 @@ public class MainActivity extends Activity {
         @android.webkit.JavascriptInterface
         public void prepareClose() {
             runOnUiThread(new Runnable() { public void run() { setBarDim(false, false); } });
+        }
+
+        /** 网页弹层打开的同一帧通知原生压暗状态栏(与电视 H5 的 dim 桥同一模型), 与灰罩同帧起、同时长。 */
+        @android.webkit.JavascriptInterface
+        public void dim(final boolean on) {
+            runOnUiThread(new Runnable() { public void run() { setBarDim(on, false); } });
         }
     }
 

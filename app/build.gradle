@@ -8,8 +8,8 @@ android {
         applicationId "app.orchard.remote"
         minSdk 24
         targetSdk 34
-        versionCode 37
-        versionName "1.11.20"
+        versionCode 38
+        versionName "1.11.21"
     }
     buildTypes {
         release {
