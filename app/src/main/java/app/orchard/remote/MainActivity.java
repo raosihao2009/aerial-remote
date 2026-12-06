@@ -314,7 +314,7 @@ public class MainActivity extends Activity {
             }
         });
         barColorAnim.addListener(new AnimatorListenerAdapter() {
-            @Override public void onAnimationEnd(ValueAnimator a) {
+            @Override public void onAnimationEnd(android.animation.Animator a) {
                 trace("BAR", "anim end +" + (SystemClock.uptimeMillis() - t0) + "ms");
             }
         });
