@@ -17,11 +17,11 @@ import java.util.regex.Pattern;
  * 手机端直拉直播流的取流解析层(与电视端 BiliLiveApi / 预览解析同口径, 精简移植)。
  * 全部走网络, 只能在后台线程调用。
  *
- * 根治方案: 壳只做无 CORS 限制的解析, 解码与显示全部放回网页内嵌 video + hls.js。
+ * 根治方案: 壳只做无 CORS 限制的解析, 解码与显示全部放回网页内嵌 video + hls.js / flv.js。
  * 因此这里只产出网页可播的候选:
  *   - HLS(m3u8 / fmp4 分片): 交 hls.js 播放, avc(H.264) 优先, hevc 兜底;
- *   - 非 B 站直链 mp4/mov: 交网页 video.src 直接播;
- *   - FLV(http_stream) 网页 MSE 播不了, 一律丢弃。
+ *   - FLV(http_stream, AVC): 交网页 flv.js 经 MSE 播放; FLV 内 HEVC flv.js 解不了, 丢弃;
+ *   - 非 B 站直链 mp4/mov: 交网页 video.src 直接播。
  * 未开播或解析失败返回空列表。
  */
 final class BiliLive {
@@ -29,7 +29,7 @@ final class BiliLive {
 
     static final class WebCand {
         final String url;
-        /** "hls" 交 hls.js; "direct" 交 video.src 直链。 */
+        /** "hls" 交 hls.js; "flv" 交 flv.js; "direct" 交 video.src 直链。 */
         final String kind;
         /** "avc" / "hevc" / ""。 */
         final String codec;
@@ -103,21 +103,27 @@ final class BiliLive {
             for (int i = 0; i < streams.length(); i++) {
                 JSONObject s = streams.getJSONObject(i);
                 String protocol = s.optString("protocol_name", "");
-                if (!protocol.equals("http_hls")) continue; // 直连 FLV 网页播不了, 丢弃
+                boolean isDirect = protocol.equals("http_stream");
+                boolean isHls = protocol.equals("http_hls");
+                if (!isDirect && !isHls) continue; // 只收直连 FLV 与 HLS, 其它协议丢弃
                 JSONArray fmts = s.getJSONArray("format");
                 for (int j = 0; j < fmts.length(); j++) {
                     JSONObject f = fmts.getJSONObject(j);
+                    if (isHls && !"ts".equals(f.optString("format_name", ""))) continue;
                     JSONArray codecs = f.getJSONArray("codec");
                     for (int k = 0; k < codecs.length(); k++) {
                         JSONObject codec = codecs.getJSONObject(k);
                         String name = codec.optString("codec_name", "avc");
                         boolean isHevc = "hevc".equals(name);
+                        // FLV 内 HEVC: flv.js 解封装支持差, 丢弃; HEVC 只保留 HLS 兜底。
+                        if (isDirect && isHevc) continue;
                         JSONArray uiArr = codec.getJSONArray("url_info");
                         String base = codec.getString("base_url");
+                        String kind = isDirect ? "flv" : "hls";
                         for (int u = 0; u < uiArr.length(); u++) {
                             JSONObject ui = uiArr.getJSONObject(u);
                             String full = ui.getString("host") + base + ui.getString("extra");
-                            WebCand cand = new WebCand(full, "hls", name);
+                            WebCand cand = new WebCand(full, kind, name);
                             (isHevc ? hevc : avc).add(cand);
                         }
                     }
