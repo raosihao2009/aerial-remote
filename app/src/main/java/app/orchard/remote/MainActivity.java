@@ -16,6 +16,7 @@ import android.os.Build;
 import android.os.SystemClock;
 import android.os.Vibrator;
 import android.os.VibrationEffect;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.DownloadListener;
@@ -28,11 +29,20 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
+import androidx.media3.common.MediaItem;
+import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     /** B 站手机客户端的包名。 */
@@ -58,6 +68,17 @@ public class MainActivity extends Activity {
     private Vibrator vibrator;
     /** 状态栏/弹窗开合时序打点的环形缓冲, 供桥回传给诊断面板排查滞后根因。 */
     private final List<String> barTrace = new ArrayList<>();
+
+    // —— 手机端直拉直播小窗: 原生 ExoPlayer 叠加在 H5 直播网格顶部占位区之上 ——
+    /** 后台解析取流(短链跳转 / playinfo)专用单线程, 不阻塞主线程。 */
+    private final ExecutorService liveExecutor = Executors.newSingleThreadExecutor();
+    private ExoPlayer livePlayer;
+    /** 承载播放器 Surface 的容器, 位置由 H5 上报的占位区坐标换算后对齐。 */
+    private FrameLayout livePlayerContainer;
+    /** 当前正在(准备)播放的源 id; 与 H5 跟随状态比对, 避免重复起播。 */
+    private String currentLiveId = "";
+    /** 当前源的候选直链(起播失败可换下一路), 仅后台解析后带回主线程使用。 */
+    private List<String> liveCandidates = new ArrayList<>();
 
     /** 记一条时序打点: 进内存缓冲(截断 60 条)并同时写 logcat。 */
     private void trace(String tag, String msg) {
@@ -215,6 +236,16 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
         dimMask.setVisibility(View.GONE);
         root.addView(dimMask, mmp);
+
+        // 直播小窗容器: 后加入即盖在 contentWv 之上; 初始隐藏, 有在播源且 H5 上报坐标后再定位显示。
+        livePlayerContainer = new FrameLayout(this);
+        livePlayerContainer.setBackgroundColor(Color.BLACK);
+        livePlayerContainer.setVisibility(View.GONE);
+        SurfaceView liveSurface = new SurfaceView(this);
+        livePlayerContainer.addView(liveSurface, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(livePlayerContainer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
         setContentView(root);
@@ -392,6 +423,68 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             Toast.makeText(this, "没有可用的浏览器", Toast.LENGTH_SHORT).show();
         }
+    }
+
+    // —— 直播小窗播放器管理 ——
+
+    private void ensurePlayer() {
+        if (livePlayer != null) return;
+        livePlayer = new ExoPlayer.Builder(this).build();
+        SurfaceView sv = (SurfaceView) livePlayerContainer.getChildAt(0);
+        livePlayer.setVideoSurfaceView(sv);
+    }
+
+    /** 后台解析候选直链, 回主线程起第一路; 同源不重复起播。 */
+    private void startLiveSource(final String id, final String url) {
+        if (id.equals(currentLiveId) && livePlayer != null) return;
+        currentLiveId = id;
+        liveExecutor.execute(() -> {
+            List<String> cands = BiliLive.resolve(url);
+            runOnUiThread(() -> {
+                if (!id.equals(currentLiveId)) return; // 解析期间已切到别的源
+                liveCandidates = cands;
+                if (cands.isEmpty()) { stopLivePlayback(); return; }
+                playCandidate(cands.get(0));
+            });
+        });
+    }
+
+    private void playCandidate(String url) {
+        ensurePlayer();
+        DefaultHttpDataSource.Factory df = new DefaultHttpDataSource.Factory()
+                .setUserAgent("Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+                .setConnectTimeoutMs(5000).setReadTimeoutMs(5000);
+        String ref = BiliLive.refererIfBili(url);
+        String ck = BiliLive.cookieIfBili(url);
+        if (ref != null || ck != null) {
+            Map<String, String> props = new LinkedHashMap<>();
+            if (ref != null) props.put("Referer", ref);
+            if (ck != null) props.put("Cookie", ck);
+            df.setDefaultRequestProperties(props);
+        }
+        MediaItem item = MediaItem.fromUri(url);
+        livePlayer.setMediaSource(new DefaultMediaSourceFactory(df).createMediaSource(item));
+        livePlayer.prepare();
+        livePlayer.setPlayWhenReady(true);
+        livePlayerContainer.setVisibility(View.VISIBLE);
+    }
+
+    private void stopLivePlayback() {
+        currentLiveId = "";
+        liveCandidates = new ArrayList<>();
+        if (livePlayer != null) livePlayer.stop();
+        livePlayerContainer.setVisibility(View.GONE);
+    }
+
+    /** H5 上报占位区在 WebView 视口内的 CSS 像素坐标, 换算成 root 内 px 对齐(contentWv 顶部留 50dp 设备栏)。 */
+    private void layoutPlayer(double x, double y, double w, double h) {
+        float d = getResources().getDisplayMetrics().density;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) livePlayerContainer.getLayoutParams();
+        lp.leftMargin = (int) Math.round(x * d);
+        lp.topMargin = dp(50) + (int) Math.round(y * d);
+        lp.width = (int) Math.round(w * d);
+        lp.height = (int) Math.round(h * d);
+        livePlayerContainer.setLayoutParams(lp);
     }
 
     private int count() { return sp.getInt("count", 0); }
@@ -686,6 +779,35 @@ public class MainActivity extends Activity {
                 }
             });
         }
+
+        /** H5 通知壳起播某路直播: 传 {id, url}; 壳后台解析直链后原生 ExoPlayer 直拉, 不经电视端解码。 */
+        @android.webkit.JavascriptInterface
+        public void playLive(String json) {
+            String id = "";
+            String url = "";
+            try {
+                JSONObject o = new JSONObject(json);
+                id = o.optString("id", "");
+                url = o.optString("url", "");
+            } catch (Exception e) { }
+            if (url.isEmpty()) {
+                runOnUiThread(() -> MainActivity.this.stopLivePlayback());
+                return;
+            }
+            MainActivity.this.startLiveSource(id, url);
+        }
+
+        /** H5 通知壳停止直播小窗(电视已无在播源 / 离开直播页)。 */
+        @android.webkit.JavascriptInterface
+        public void stopLive() {
+            runOnUiThread(() -> MainActivity.this.stopLivePlayback());
+        }
+
+        /** H5 上报直播小窗占位区在 WebView 视口内的 CSS 像素坐标与尺寸。 */
+        @android.webkit.JavascriptInterface
+        public void placePlayer(double x, double y, double w, double h) {
+            runOnUiThread(() -> MainActivity.this.layoutPlayer(x, y, w, h));
+        }
     }
 
     @Override
@@ -704,6 +826,28 @@ public class MainActivity extends Activity {
             fileCb.onReceiveValue(result);
             fileCb = null;
         }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (livePlayer != null) livePlayer.pause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (livePlayer != null) livePlayer.setPlayWhenReady(true);
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (livePlayer != null) {
+            livePlayer.release();
+            livePlayer = null;
+        }
+        liveExecutor.shutdown();
     }
 
     @Override
