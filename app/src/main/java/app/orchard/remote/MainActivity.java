@@ -30,6 +30,8 @@ import android.widget.FrameLayout;
 import android.widget.Toast;
 
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
@@ -79,6 +81,10 @@ public class MainActivity extends Activity {
     private String currentLiveId = "";
     /** 当前源的候选直链(起播失败可换下一路), 仅后台解析后带回主线程使用。 */
     private List<String> liveCandidates = new ArrayList<>();
+    /** 当前正在试的候选下标; 起流失败向后换下一路, 耗尽即隐藏小窗。 */
+    private int liveCandidateIdx = 0;
+    /** 弹窗(H5 详情 / 原生设备弹窗)打开期间临时遮住播放器, 关闭后按需恢复。 */
+    private boolean liveDimmedBySheet = false;
 
     /** 记一条时序打点: 进内存缓冲(截断 60 条)并同时写 logcat。 */
     private void trace(String tag, String msg) {
@@ -237,14 +243,17 @@ public class MainActivity extends Activity {
         dimMask.setVisibility(View.GONE);
         root.addView(dimMask, mmp);
 
-        // 直播小窗容器: 后加入即盖在 contentWv 之上; 初始隐藏, 有在播源且 H5 上报坐标后再定位显示。
+        // 直播小窗容器: 挂在承载电视端 H5 的 contentWv 内部, 与直播网格界面同层级,
+        // H5 详情弹窗 / 原生设备弹窗 / 遮罩都能盖住它; 初始隐藏, 有在播源且上报坐标后再定位显示。
         livePlayerContainer = new FrameLayout(this);
         livePlayerContainer.setBackgroundColor(Color.BLACK);
         livePlayerContainer.setVisibility(View.GONE);
         SurfaceView liveSurface = new SurfaceView(this);
+        // 嵌入 WebView 内部: surface 走媒体叠加层, 不被 WebView 背景盖掉; 仍低于 root 顶层弹窗/遮罩。
+        liveSurface.setZOrderMediaOverlay(true);
         livePlayerContainer.addView(liveSurface, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        root.addView(livePlayerContainer, new FrameLayout.LayoutParams(
+        contentWv.addView(livePlayerContainer, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
@@ -346,6 +355,8 @@ public class MainActivity extends Activity {
     private void setBarDim(boolean on, boolean withMask) {
         final long t0 = SystemClock.uptimeMillis();
         h5SheetOpen = on;
+        // 弹窗打开时遮住直播小窗, 关闭后按是否仍有在播源恢复。
+        setPlayerDimmed(on);
         if (barColorAnim != null) barColorAnim.cancel();
         int from = getWindow().getStatusBarColor();
         int to = on ? BAR_DARK : BAR_LIGHT;
@@ -432,6 +443,12 @@ public class MainActivity extends Activity {
         livePlayer = new ExoPlayer.Builder(this).build();
         SurfaceView sv = (SurfaceView) livePlayerContainer.getChildAt(0);
         livePlayer.setVideoSurfaceView(sv);
+        livePlayer.addListener(new Player.Listener() {
+            @Override
+            public void onPlayerError(PlaybackException error) {
+                onLivePlaybackError(error);
+            }
+        });
     }
 
     /** 后台解析候选直链, 回主线程起第一路; 同源不重复起播。 */
@@ -443,14 +460,23 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (!id.equals(currentLiveId)) return; // 解析期间已切到别的源
                 liveCandidates = cands;
-                if (cands.isEmpty()) { stopLivePlayback(); return; }
-                playCandidate(cands.get(0));
+                liveCandidateIdx = 0;
+                if (cands.isEmpty()) {
+                    trace("LIVE", "resolve empty id=" + id);
+                    stopLivePlayback();
+                    return;
+                }
+                playCandidate(0);
             });
         });
     }
 
-    private void playCandidate(String url) {
+    private void playCandidate(int idx) {
         ensurePlayer();
+        if (idx < 0 || idx >= liveCandidates.size()) { stopLivePlayback(); return; }
+        liveCandidateIdx = idx;
+        String url = liveCandidates.get(idx);
+        trace("LIVE", "play idx=" + idx + "/" + liveCandidates.size() + " " + Uri.parse(url).getHost());
         DefaultHttpDataSource.Factory df = new DefaultHttpDataSource.Factory()
                 .setUserAgent("Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
                 .setConnectTimeoutMs(5000).setReadTimeoutMs(5000);
@@ -466,22 +492,49 @@ public class MainActivity extends Activity {
         livePlayer.setMediaSource(new DefaultMediaSourceFactory(df).createMediaSource(item));
         livePlayer.prepare();
         livePlayer.setPlayWhenReady(true);
-        livePlayerContainer.setVisibility(View.VISIBLE);
+        if (!liveDimmedBySheet) livePlayerContainer.setVisibility(View.VISIBLE);
+    }
+
+    /** 起流失败: 向后换下一路候选; 整池耗尽则隐藏小窗。错误码打点回传诊断面板。 */
+    private void onLivePlaybackError(PlaybackException error) {
+        if (livePlayer == null) return;
+        trace("LIVE", "error idx=" + liveCandidateIdx + " code=" + error.errorCode
+                + " name=" + error.getErrorCodeName() + " msg=" + error.getMessage());
+        liveCandidateIdx++;
+        if (liveCandidateIdx < liveCandidates.size()) {
+            playCandidate(liveCandidateIdx);
+        } else {
+            trace("LIVE", "candidates exhausted, hide stage");
+            stopLivePlayback();
+        }
     }
 
     private void stopLivePlayback() {
         currentLiveId = "";
         liveCandidates = new ArrayList<>();
+        liveCandidateIdx = 0;
+        liveDimmedBySheet = false;
         if (livePlayer != null) livePlayer.stop();
         livePlayerContainer.setVisibility(View.GONE);
     }
 
-    /** H5 上报占位区在 WebView 视口内的 CSS 像素坐标, 换算成 root 内 px 对齐(contentWv 顶部留 50dp 设备栏)。 */
+    /** 弹窗(H5 详情 / 原生设备弹窗)开合时联动: 打开遮住播放器, 关闭后若仍有在播源再恢复。 */
+    private void setPlayerDimmed(boolean dimmed) {
+        liveDimmedBySheet = dimmed;
+        if (livePlayerContainer == null) return;
+        if (dimmed) {
+            livePlayerContainer.setVisibility(View.GONE);
+        } else if (!currentLiveId.isEmpty() && !liveCandidates.isEmpty()) {
+            livePlayerContainer.setVisibility(View.VISIBLE);
+        }
+    }
+
+    /** H5 上报占位区在 WebView 视口内的 CSS 像素坐标, 换算成内容区 px 对齐(容器已在 contentWv 内, 不再加设备栏偏移)。 */
     private void layoutPlayer(double x, double y, double w, double h) {
         float d = getResources().getDisplayMetrics().density;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) livePlayerContainer.getLayoutParams();
         lp.leftMargin = (int) Math.round(x * d);
-        lp.topMargin = dp(50) + (int) Math.round(y * d);
+        lp.topMargin = (int) Math.round(y * d);
         lp.width = (int) Math.round(w * d);
         lp.height = (int) Math.round(h * d);
         livePlayerContainer.setLayoutParams(lp);
