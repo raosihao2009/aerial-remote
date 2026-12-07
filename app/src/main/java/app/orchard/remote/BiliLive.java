@@ -17,11 +17,28 @@ import java.util.regex.Pattern;
  * 手机端直拉直播流的取流解析层(与电视端 BiliLiveApi / 预览解析同口径, 精简移植)。
  * 全部走网络, 只能在后台线程调用。
  *
- * 非 B 站直链原样返回; B 站短链/房号先跟跳转取房号, 再请求 playinfo 解析候选直链;
- * 未开播或解析失败返回空列表。直连(FLV/fmp4)候选排在 HLS 前面, 同组保序。
+ * 根治方案: 壳只做无 CORS 限制的解析, 解码与显示全部放回网页内嵌 video + hls.js。
+ * 因此这里只产出网页可播的候选:
+ *   - HLS(m3u8 / fmp4 分片): 交 hls.js 播放, avc(H.264) 优先, hevc 兜底;
+ *   - 非 B 站直链 mp4/mov: 交网页 video.src 直接播;
+ *   - FLV(http_stream) 网页 MSE 播不了, 一律丢弃。
+ * 未开播或解析失败返回空列表。
  */
 final class BiliLive {
     private BiliLive() {}
+
+    static final class WebCand {
+        final String url;
+        /** "hls" 交 hls.js; "direct" 交 video.src 直链。 */
+        final String kind;
+        /** "avc" / "hevc" / ""。 */
+        final String codec;
+        WebCand(String url, String kind, String codec) {
+            this.url = url;
+            this.kind = kind;
+            this.codec = codec;
+        }
+    }
 
     private static final String UA = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
     private static final Pattern ROOM = Pattern.compile("live\\.bilibili\\.com/(\\d+)");
@@ -57,27 +74,21 @@ final class BiliLive {
         return "buvid3=" + buvid3();
     }
 
-    /** B 站流防盗链 Referer; 非 B 站返回 null。 */
-    static String refererIfBili(String url) {
-        return isBili(url) ? "https://live.bilibili.com/" : null;
-    }
-
-    /** B 站流请求 Cookie(匿名 buvid3); 非 B 站返回 null。 */
-    static String cookieIfBili(String url) {
-        return isBili(url) ? cookieHeader() : null;
-    }
-
-    /** 解析出有序候选直链; 无可播内容返回空列表。 */
-    static List<String> resolve(String sourceUrl) {
-        List<String> out = new ArrayList<>();
+    /** 解析出网页可播的有序候选; 无可播内容返回空列表。 */
+    static List<WebCand> resolveWeb(String sourceUrl) {
+        List<WebCand> out = new ArrayList<>();
         if (sourceUrl == null || sourceUrl.trim().isEmpty()) return out;
         String url = sourceUrl.trim();
-        if (url.toLowerCase().endsWith(".m3u8")) {
-            out.add(url);
+        String low = url.toLowerCase();
+        if (low.endsWith(".m3u8")) {
+            out.add(new WebCand(url, "hls", "avc"));
             return out;
         }
         if (!isBili(url)) {
-            out.add(url);
+            // 非 B 站: mp4/mov 直链可直接喂 video; 其余格式网页暂不支持。
+            if (low.endsWith(".mp4") || low.endsWith(".mov") || low.endsWith(".m4v")) {
+                out.add(new WebCand(url, "direct", "avc"));
+            }
             return out;
         }
         Long room = extractRoomId(url);
@@ -85,32 +96,29 @@ final class BiliLive {
         JSONObject data = playInfo(room, 0);
         if (data == null) return out;
         if (data.optInt("live_status", 1) != 1) return out; // 未开播
-        List<StreamItem> all = new ArrayList<>();
+        List<WebCand> avc = new ArrayList<>();
+        List<WebCand> hevc = new ArrayList<>();
         try {
             JSONArray streams = data.getJSONObject("playurl_info").getJSONObject("playurl").getJSONArray("stream");
             for (int i = 0; i < streams.length(); i++) {
                 JSONObject s = streams.getJSONObject(i);
                 String protocol = s.optString("protocol_name", "");
-                boolean direct = protocol.equals("http_stream");
-                boolean hls = protocol.equals("http_hls");
-                if (!direct && !hls) continue;
+                if (!protocol.equals("http_hls")) continue; // 直连 FLV 网页播不了, 丢弃
                 JSONArray fmts = s.getJSONArray("format");
                 for (int j = 0; j < fmts.length(); j++) {
                     JSONObject f = fmts.getJSONObject(j);
-                    if (hls && !"ts".equals(f.optString("format_name"))) continue;
                     JSONArray codecs = f.getJSONArray("codec");
                     for (int k = 0; k < codecs.length(); k++) {
                         JSONObject codec = codecs.getJSONObject(k);
                         String name = codec.optString("codec_name", "avc");
                         boolean hevc = "hevc".equals(name);
-                        // 直连 FLV 内 HEVC(codec id 12)解不出, 一律剔除; HEVC 只留 HLS 兜底。
-                        if (direct && hevc) continue;
                         JSONArray uiArr = codec.getJSONArray("url_info");
                         String base = codec.getString("base_url");
                         for (int u = 0; u < uiArr.length(); u++) {
                             JSONObject ui = uiArr.getJSONObject(u);
                             String full = ui.getString("host") + base + ui.getString("extra");
-                            all.add(new StreamItem(direct, full));
+                            WebCand cand = new WebCand(full, "hls", name);
+                            (hevc ? hevc : avc).add(cand);
                         }
                     }
                 }
@@ -118,14 +126,9 @@ final class BiliLive {
         } catch (Exception e) {
             return out;
         }
-        // 直连(FLV/fmp4)延迟更低, 排在 HLS 前面; 同组保持接口返回序。
-        List<StreamItem> head = new ArrayList<>();
-        List<StreamItem> tail = new ArrayList<>();
-        for (StreamItem it : all) {
-            (it.direct ? head : tail).add(it);
-        }
-        for (StreamItem it : head) out.add(it.url);
-        for (StreamItem it : tail) out.add(it.url);
+        // avc 优先, hevc 兜底; 同组保持接口返回序。
+        out.addAll(avc);
+        out.addAll(hevc);
         return out;
     }
 
@@ -185,14 +188,5 @@ final class BiliLive {
         while ((line = br.readLine()) != null) sb.append(line);
         br.close();
         return sb.toString();
-    }
-
-    private static final class StreamItem {
-        final boolean direct;
-        final String url;
-        StreamItem(boolean direct, String url) {
-            this.direct = direct;
-            this.url = url;
-        }
     }
 }

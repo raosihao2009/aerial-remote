@@ -16,7 +16,6 @@ import android.os.Build;
 import android.os.SystemClock;
 import android.os.Vibrator;
 import android.os.VibrationEffect;
-import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.DownloadListener;
@@ -29,20 +28,11 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
-import androidx.media3.common.MediaItem;
-import androidx.media3.common.PlaybackException;
-import androidx.media3.common.Player;
-import androidx.media3.datasource.DefaultHttpDataSource;
-import androidx.media3.exoplayer.ExoPlayer;
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
-
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -71,20 +61,11 @@ public class MainActivity extends Activity {
     /** 状态栏/弹窗开合时序打点的环形缓冲, 供桥回传给诊断面板排查滞后根因。 */
     private final List<String> barTrace = new ArrayList<>();
 
-    // —— 手机端直拉直播小窗: 原生 ExoPlayer 叠加在 H5 直播网格顶部占位区之上 ——
+    // —— 手机端直播: 壳只做无 CORS 限制的取流解析, 解码/显示全部放回网页内嵌 video + hls.js ——
     /** 后台解析取流(短链跳转 / playinfo)专用单线程, 不阻塞主线程。 */
     private final ExecutorService liveExecutor = Executors.newSingleThreadExecutor();
-    private ExoPlayer livePlayer;
-    /** 承载播放器 Surface 的容器, 位置由 H5 上报的占位区坐标换算后对齐。 */
-    private FrameLayout livePlayerContainer;
-    /** 当前正在(准备)播放的源 id; 与 H5 跟随状态比对, 避免重复起播。 */
-    private String currentLiveId = "";
-    /** 当前源的候选直链(起播失败可换下一路), 仅后台解析后带回主线程使用。 */
-    private List<String> liveCandidates = new ArrayList<>();
-    /** 当前正在试的候选下标; 起流失败向后换下一路, 耗尽即隐藏小窗。 */
-    private int liveCandidateIdx = 0;
-    /** 弹窗(H5 详情 / 原生设备弹窗)打开期间临时遮住播放器, 关闭后按需恢复。 */
-    private boolean liveDimmedBySheet = false;
+    /** 当前正在解析的源 id; 解析回包时比对, 丢弃切源期间的过期结果。 */
+    private String pendingLiveId = "";
 
     /** 记一条时序打点: 进内存缓冲(截断 60 条)并同时写 logcat。 */
     private void trace(String tag, String msg) {
@@ -243,19 +224,6 @@ public class MainActivity extends Activity {
         dimMask.setVisibility(View.GONE);
         root.addView(dimMask, mmp);
 
-        // 直播小窗容器: 挂在承载电视端 H5 的 contentWv 内部, 与直播网格界面同层级,
-        // H5 详情弹窗 / 原生设备弹窗 / 遮罩都能盖住它; 初始隐藏, 有在播源且上报坐标后再定位显示。
-        livePlayerContainer = new FrameLayout(this);
-        livePlayerContainer.setBackgroundColor(Color.BLACK);
-        livePlayerContainer.setVisibility(View.GONE);
-        SurfaceView liveSurface = new SurfaceView(this);
-        // 嵌入 WebView 内部: surface 走媒体叠加层, 不被 WebView 背景盖掉; 仍低于 root 顶层弹窗/遮罩。
-        liveSurface.setZOrderMediaOverlay(true);
-        livePlayerContainer.addView(liveSurface, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        contentWv.addView(livePlayerContainer, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
         vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
         setContentView(root);
     }
@@ -355,8 +323,6 @@ public class MainActivity extends Activity {
     private void setBarDim(boolean on, boolean withMask) {
         final long t0 = SystemClock.uptimeMillis();
         h5SheetOpen = on;
-        // 弹窗打开时遮住直播小窗, 关闭后按是否仍有在播源恢复。
-        setPlayerDimmed(on);
         if (barColorAnim != null) barColorAnim.cancel();
         int from = getWindow().getStatusBarColor();
         int to = on ? BAR_DARK : BAR_LIGHT;
@@ -436,108 +402,36 @@ public class MainActivity extends Activity {
         }
     }
 
-    // —— 直播小窗播放器管理 ——
+    // —— 直播取流解析: 壳只做无 CORS 限制的解析, 解码/显示全部放回网页内嵌 video + hls.js ——
 
-    private void ensurePlayer() {
-        if (livePlayer != null) return;
-        livePlayer = new ExoPlayer.Builder(this).build();
-        SurfaceView sv = (SurfaceView) livePlayerContainer.getChildAt(0);
-        livePlayer.setVideoSurfaceView(sv);
-        livePlayer.addListener(new Player.Listener() {
-            @Override
-            public void onPlayerError(PlaybackException error) {
-                onLivePlaybackError(error);
-            }
-        });
-    }
-
-    /** 后台解析候选直链, 回主线程起第一路; 同源不重复起播。 */
-    private void startLiveSource(final String id, final String url) {
-        if (id.equals(currentLiveId) && livePlayer != null) return;
-        currentLiveId = id;
+    /** 后台解析源为网页可播候选, 回主线程经 JS 回调把候选列表交给网页 hls.js / video。 */
+    private void resolveLiveSource(final String id, final String url) {
+        pendingLiveId = id;
         liveExecutor.execute(() -> {
-            List<String> cands = BiliLive.resolve(url);
+            List<BiliLive.WebCand> cands = BiliLive.resolveWeb(url);
             runOnUiThread(() -> {
-                if (!id.equals(currentLiveId)) return; // 解析期间已切到别的源
-                liveCandidates = cands;
-                liveCandidateIdx = 0;
-                if (cands.isEmpty()) {
-                    trace("LIVE", "resolve empty id=" + id);
-                    stopLivePlayback();
-                    return;
+                if (!id.equals(pendingLiveId)) return; // 解析期间已切到别的源
+                JSONArray arr = new JSONArray();
+                for (BiliLive.WebCand c : cands) {
+                    JSONObject o = new JSONObject();
+                    try {
+                        o.put("url", c.url);
+                        o.put("kind", c.kind);
+                        o.put("codec", c.codec);
+                        arr.put(o);
+                    } catch (Exception ignored) { }
                 }
-                playCandidate(0);
+                trace("LIVE", "resolve id=" + id + " cands=" + arr.length());
+                String js = "window.__onLiveCandidates && window.__onLiveCandidates("
+                        + JSONObject.quote(id) + ", " + arr.toString() + ")";
+                contentWv.evaluateJavascript(js, null);
             });
         });
     }
 
-    private void playCandidate(int idx) {
-        ensurePlayer();
-        if (idx < 0 || idx >= liveCandidates.size()) { stopLivePlayback(); return; }
-        liveCandidateIdx = idx;
-        String url = liveCandidates.get(idx);
-        trace("LIVE", "play idx=" + idx + "/" + liveCandidates.size() + " " + Uri.parse(url).getHost());
-        DefaultHttpDataSource.Factory df = new DefaultHttpDataSource.Factory()
-                .setUserAgent("Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
-                .setConnectTimeoutMs(5000).setReadTimeoutMs(5000);
-        String ref = BiliLive.refererIfBili(url);
-        String ck = BiliLive.cookieIfBili(url);
-        if (ref != null || ck != null) {
-            Map<String, String> props = new LinkedHashMap<>();
-            if (ref != null) props.put("Referer", ref);
-            if (ck != null) props.put("Cookie", ck);
-            df.setDefaultRequestProperties(props);
-        }
-        MediaItem item = MediaItem.fromUri(url);
-        livePlayer.setMediaSource(new DefaultMediaSourceFactory(df).createMediaSource(item));
-        livePlayer.prepare();
-        livePlayer.setPlayWhenReady(true);
-        if (!liveDimmedBySheet) livePlayerContainer.setVisibility(View.VISIBLE);
-    }
-
-    /** 起流失败: 向后换下一路候选; 整池耗尽则隐藏小窗。错误码打点回传诊断面板。 */
-    private void onLivePlaybackError(PlaybackException error) {
-        if (livePlayer == null) return;
-        trace("LIVE", "error idx=" + liveCandidateIdx + " code=" + error.errorCode
-                + " name=" + error.getErrorCodeName() + " msg=" + error.getMessage());
-        liveCandidateIdx++;
-        if (liveCandidateIdx < liveCandidates.size()) {
-            playCandidate(liveCandidateIdx);
-        } else {
-            trace("LIVE", "candidates exhausted, hide stage");
-            stopLivePlayback();
-        }
-    }
-
+    /** H5 离开直播页 / 切源: 取消在途解析; 网页侧自行销毁 hls 实例与 video。 */
     private void stopLivePlayback() {
-        currentLiveId = "";
-        liveCandidates = new ArrayList<>();
-        liveCandidateIdx = 0;
-        liveDimmedBySheet = false;
-        if (livePlayer != null) livePlayer.stop();
-        livePlayerContainer.setVisibility(View.GONE);
-    }
-
-    /** 弹窗(H5 详情 / 原生设备弹窗)开合时联动: 打开遮住播放器, 关闭后若仍有在播源再恢复。 */
-    private void setPlayerDimmed(boolean dimmed) {
-        liveDimmedBySheet = dimmed;
-        if (livePlayerContainer == null) return;
-        if (dimmed) {
-            livePlayerContainer.setVisibility(View.GONE);
-        } else if (!currentLiveId.isEmpty() && !liveCandidates.isEmpty()) {
-            livePlayerContainer.setVisibility(View.VISIBLE);
-        }
-    }
-
-    /** H5 上报占位区在 WebView 视口内的 CSS 像素坐标, 换算成内容区 px 对齐(容器已在 contentWv 内, 不再加设备栏偏移)。 */
-    private void layoutPlayer(double x, double y, double w, double h) {
-        float d = getResources().getDisplayMetrics().density;
-        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) livePlayerContainer.getLayoutParams();
-        lp.leftMargin = (int) Math.round(x * d);
-        lp.topMargin = (int) Math.round(y * d);
-        lp.width = (int) Math.round(w * d);
-        lp.height = (int) Math.round(h * d);
-        livePlayerContainer.setLayoutParams(lp);
+        pendingLiveId = "";
     }
 
     private int count() { return sp.getInt("count", 0); }
@@ -833,9 +727,9 @@ public class MainActivity extends Activity {
             });
         }
 
-        /** H5 通知壳起播某路直播: 传 {id, url}; 壳后台解析直链后原生 ExoPlayer 直拉, 不经电视端解码。 */
+        /** H5 通知壳解析某路直播: 传 {id, url}; 壳后台无 CORS 解析出可播候选, 经 __onLiveCandidates 回调交回网页播放。 */
         @android.webkit.JavascriptInterface
-        public void playLive(String json) {
+        public void resolveLive(String json) {
             String id = "";
             String url = "";
             try {
@@ -847,19 +741,13 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> MainActivity.this.stopLivePlayback());
                 return;
             }
-            MainActivity.this.startLiveSource(id, url);
+            MainActivity.this.resolveLiveSource(id, url);
         }
 
-        /** H5 通知壳停止直播小窗(电视已无在播源 / 离开直播页)。 */
+        /** H5 通知壳取消在途解析(电视已无在播源 / 离开直播页 / 切源)。 */
         @android.webkit.JavascriptInterface
         public void stopLive() {
             runOnUiThread(() -> MainActivity.this.stopLivePlayback());
-        }
-
-        /** H5 上报直播小窗占位区在 WebView 视口内的 CSS 像素坐标与尺寸。 */
-        @android.webkit.JavascriptInterface
-        public void placePlayer(double x, double y, double w, double h) {
-            runOnUiThread(() -> MainActivity.this.layoutPlayer(x, y, w, h));
         }
     }
 
@@ -882,24 +770,8 @@ public class MainActivity extends Activity {
     }
 
     @Override
-    protected void onPause() {
-        super.onPause();
-        if (livePlayer != null) livePlayer.pause();
-    }
-
-    @Override
-    protected void onResume() {
-        super.onResume();
-        if (livePlayer != null) livePlayer.setPlayWhenReady(true);
-    }
-
-    @Override
     protected void onDestroy() {
         super.onDestroy();
-        if (livePlayer != null) {
-            livePlayer.release();
-            livePlayer = null;
-        }
         liveExecutor.shutdown();
     }
 

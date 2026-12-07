@@ -8,8 +8,8 @@ android {
         applicationId "app.orchard.remote"
         minSdk 24
         targetSdk 34
-        versionCode 44
-        versionName "1.11.27"
+        versionCode 45
+        versionName "1.11.28"
     }
     buildTypes {
         release {
@@ -24,8 +24,4 @@ android {
     }
 }
 dependencies {
-    // 手机端直拉直播流: 与电视端同套 Media3 1.8.1(1.9 抬高 minSdk)。FLV/fmp4 走核心内置 extractor, HLS 走 hls 扩展。
-    implementation 'androidx.media3:media3-exoplayer:1.8.1'
-    implementation 'androidx.media3:media3-exoplayer-hls:1.8.1'
-    implementation 'androidx.media3:media3-datasource:1.8.1'
 }
