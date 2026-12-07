@@ -111,14 +111,14 @@ final class BiliLive {
                     for (int k = 0; k < codecs.length(); k++) {
                         JSONObject codec = codecs.getJSONObject(k);
                         String name = codec.optString("codec_name", "avc");
-                        boolean hevc = "hevc".equals(name);
+                        boolean isHevc = "hevc".equals(name);
                         JSONArray uiArr = codec.getJSONArray("url_info");
                         String base = codec.getString("base_url");
                         for (int u = 0; u < uiArr.length(); u++) {
                             JSONObject ui = uiArr.getJSONObject(u);
                             String full = ui.getString("host") + base + ui.getString("extra");
                             WebCand cand = new WebCand(full, "hls", name);
-                            (hevc ? hevc : avc).add(cand);
+                            (isHevc ? hevc : avc).add(cand);
                         }
                     }
                 }
