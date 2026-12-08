@@ -788,6 +788,8 @@ public class MainActivity extends Activity {
             @Override
             public void onReceiveValue(String value) {
                 if ("true".equalsIgnoreCase(value)) return;
+                // H5 弹窗还开着时不退历史: 退 WebView 栈会派发 popstate, 把刚打开的详情误关掉。
+                if (h5SheetOpen) return;
                 if (contentWv.canGoBack()) contentWv.goBack();
                 else finish();
             }
