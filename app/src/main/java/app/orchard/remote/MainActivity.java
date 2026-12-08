@@ -370,7 +370,7 @@ public class MainActivity extends Activity {
         if (!h5SheetOpen) return;
         runOnUiThread(new Runnable() {
             @Override public void run() {
-                contentWv.evaluateJavascript("(window.__aerialBack && window.__aerialBack())", null);
+                contentWv.evaluateJavascript("(window.__aerialBack && window.__aerialBack('mask'))", null);
             }
         });
     }
@@ -784,7 +784,7 @@ public class MainActivity extends Activity {
         }
         // 先交给电视 H5 按自己的层级回退(关最上层弹层 → 退文件夹视图); 钩子返回 true 表示页面
         // 已经消费这次返回, 外壳不再动作; 返回 false 才退回 WebView 历史栈, 没历史就退出 App。
-        contentWv.evaluateJavascript("(window.__aerialBack && window.__aerialBack())", new ValueCallback<String>() {
+        contentWv.evaluateJavascript("(window.__aerialBack && window.__aerialBack('back-key'))", new ValueCallback<String>() {
             @Override
             public void onReceiveValue(String value) {
                 if ("true".equalsIgnoreCase(value)) return;
