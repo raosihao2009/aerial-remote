@@ -10,6 +10,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Build;
@@ -64,6 +65,9 @@ public class MainActivity extends Activity {
     // —— 手机端直播: 壳只做无 CORS 限制的取流解析, 解码/显示全部放回网页内嵌 video + hls.js ——
     /** 后台解析取流(短链跳转 / playinfo)专用单线程, 不阻塞主线程。 */
     private final ExecutorService liveExecutor = Executors.newSingleThreadExecutor();
+    /** 音频焦点管理器: 前台持有 MUSIC 焦点, 降低被其他音视频挤停的概率; 焦点回调不主动停 WebView, 由网页侧兜底恢复。 */
+    private AudioManager audioManager;
+    private AudioManager.OnAudioFocusChangeListener focusListener;
     /** 当前正在解析的源 id; 解析回包时比对, 丢弃切源期间的过期结果。 */
     private String pendingLiveId = "";
 
@@ -749,6 +753,31 @@ public class MainActivity extends Activity {
         public void stopLive() {
             runOnUiThread(() -> MainActivity.this.stopLivePlayback());
         }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (contentWv != null) contentWv.onResume();
+        try {
+            audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (audioManager != null) {
+                focusListener = new AudioManager.OnAudioFocusChangeListener() {
+                    @Override public void onAudioFocusChange(int focusChange) {
+                        // 焦点被抢(含瞬时)不主动停 WebView: 内核若已暂停, 由网页侧 onExternalPause 兜底恢复。
+                        trace("AUDIO-FOCUS", "change=" + focusChange);
+                    }
+                };
+                audioManager.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+            }
+        } catch (Exception e) { trace("AUDIO-FOCUS", "err=" + e); }
+    }
+
+    @Override
+    protected void onPause() {
+        if (contentWv != null) contentWv.onPause();
+        try { if (audioManager != null && focusListener != null) audioManager.abandonAudioFocus(focusListener); } catch (Exception e) { }
+        super.onPause();
     }
 
     @Override
