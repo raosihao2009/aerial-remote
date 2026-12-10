@@ -758,7 +758,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (contentWv != null) contentWv.onResume();
+        if (contentWv != null) {
+            contentWv.onResume();
+            // 回前台兜底通知网页恢复后台暂停的直播预览(visibilitychange 在 WebView 偶发不触发)。
+            contentWv.evaluateJavascript("(window.__onResumeLive && window.__onResumeLive())", null);
+        }
         try {
             audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
             if (audioManager != null) {
