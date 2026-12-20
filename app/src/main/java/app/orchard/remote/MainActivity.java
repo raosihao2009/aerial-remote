@@ -4,8 +4,9 @@ import android.animation.ArgbEvaluator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Activity;
-import android.app.DownloadManager;
+import android.app.AlertDialog;
 import android.content.Context;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
@@ -19,6 +20,7 @@ import android.os.Environment;
 import android.os.SystemClock;
 import android.os.Vibrator;
 import android.os.VibrationEffect;
+import android.provider.MediaStore;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.DownloadListener;
@@ -34,6 +36,14 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -185,8 +195,8 @@ public class MainActivity extends Activity {
                 }
             }
         });
-        // 诊断/日志/备份附件: 在壳内交给系统 DownloadManager 落到公共下载目录, 不再跳浏览器;
-        // 下载服务不可用或落库失败时, 才回退成浏览器打开。
+        // 诊断/日志/备份附件: 先弹确认框, 确认后在应用进程内下载落公共下载目录, 不再跳浏览器;
+        // 系统 DownloadManager 在本机 LAN 明文链路会卡住, 故不使用。
         contentWv.setDownloadListener(new DownloadListener() {
             @Override
             public void onDownloadStart(String url, String userAgent, String disposition, String mime, long length) {
@@ -414,11 +424,12 @@ public class MainActivity extends Activity {
     private static final Pattern DISP_FILENAME = Pattern.compile("filename=\"?([^\"]+?)\"?\\s*(;|$)");
 
     /**
-     * 壳内下载: 诊断/日志/备份附件交给系统 DownloadManager 落到公共下载目录, 不再跳浏览器。
-     * 归一到明文 8790 端口, 绕开电视端自签 HTTPS 证书; 服务不可用或落库失败才回退浏览器。
+     * 壳内下载入口: 诊断/日志/备份附件先弹确认框, 确认后在应用进程内用 HttpURLConnection 拉取,
+     * 写入公共下载目录。系统 DownloadManager 在本机对 LAN 明文链路会卡住不动, 故不再使用。
+     * 归一到明文 8790 端口绕开电视端自签 HTTPS; 拉取/落盘失败打点并 Toast 原因。
      */
     private void downloadInApp(String url, String disposition, String mime) {
-        String target;
+        final String target;
         try {
             Uri u = Uri.parse(url);
             int port = u.getPort();
@@ -429,22 +440,85 @@ public class MainActivity extends Activity {
                     .scheme("http")
                     .encodedAuthority(host + (port == -1 ? "" : ":" + port))
                     .build().toString();
-
-            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
-            if (dm == null) { openInBrowser(url); return; }
-
-            String name = fileNameFrom(disposition, target, mime);
-            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(target));
-            if (mime != null && !mime.isEmpty()) req.setMimeType(mime);
-            req.setTitle(name);
-            req.setDescription("Aerial 遥控器导出文件");
-            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
-            dm.enqueue(req);
-            Toast.makeText(this, "已开始下载: " + name, Toast.LENGTH_SHORT).show();
         } catch (Exception e) {
             openInBrowser(url);
+            return;
         }
+        final String name = fileNameFrom(disposition, target, mime);
+        runOnUiThread(() -> {
+            AlertDialog.Builder b = new AlertDialog.Builder(this);
+            b.setTitle("下载文件");
+            b.setMessage("将保存到下载目录：\n" + name);
+            b.setPositiveButton("下载", (d, w) -> startDownload(target, name, mime));
+            b.setNegativeButton("取消", null);
+            b.show();
+        });
+    }
+
+    /** 后台线程拉取并落盘: 29+ 走 MediaStore.Downloads, 28 及以下写公共下载目录。 */
+    private void startDownload(final String target, final String name, final String mime) {
+        trace("DL", "start name=" + name + " url=" + target);
+        liveExecutor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL u = new URL(target);
+                conn = (HttpURLConnection) u.openConnection();
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(20000);
+                conn.setInstanceFollowRedirects(true);
+                int code = conn.getResponseCode();
+                if (code != HttpURLConnection.HTTP_OK) {
+                    final String err = "HTTP " + code;
+                    trace("DL", "fail " + err);
+                    runOnUiThread(() -> Toast.makeText(this, "下载失败：" + err, Toast.LENGTH_LONG).show());
+                    return;
+                }
+                String type = (mime != null && !mime.isEmpty()) ? mime : conn.getContentType();
+                long bytes = saveToDownloads(conn.getInputStream(), name, type);
+                trace("DL", "ok bytes=" + bytes + " name=" + name);
+                runOnUiThread(() -> Toast.makeText(this, "已保存到下载目录：" + name, Toast.LENGTH_LONG).show());
+            } catch (Exception e) {
+                trace("DL", "err " + e.getClass().getSimpleName() + " " + e.getMessage());
+                runOnUiThread(() -> Toast.makeText(this, "下载失败：" + e.getClass().getSimpleName(), Toast.LENGTH_SHORT).show());
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
+    }
+
+    /** 把响应流写入下载目录, 返回写入字节数; 失败抛异常由上层兜底。 */
+    private long saveToDownloads(InputStream input, String name, String mime) throws IOException {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
+            cv.put(MediaStore.Downloads.MIME_TYPE, mime != null ? mime : "application/octet-stream");
+            cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+            Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+            if (uri == null) throw new IOException("media insert failed");
+            try (OutputStream out = getContentResolver().openOutputStream(uri);
+                 InputStream in = input) {
+                return copyStream(in, out);
+            }
+        }
+        File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        if (!dir.exists() && !dir.mkdirs()) throw new IOException("dir unavailable");
+        File f = new File(dir, name);
+        try (OutputStream out = new FileOutputStream(f);
+             InputStream in = new BufferedInputStream(input)) {
+            return copyStream(in, out);
+        }
+    }
+
+    private long copyStream(InputStream in, OutputStream out) throws IOException {
+        byte[] buf = new byte[8192];
+        long total = 0;
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            out.write(buf, 0, n);
+            total += n;
+        }
+        out.flush();
+        return total;
     }
 
     /** 从响应头/路径/类型兜底拼出安全文件名, 去掉非法字符并限长。 */
