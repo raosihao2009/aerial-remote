@@ -524,6 +524,8 @@ public class MainActivity extends Activity {
                 long total = conn.getContentLength();
                 if (total < 0) total = 0;
                 String type = (mime != null && !mime.isEmpty()) ? mime : conn.getContentType();
+                // 先把总量推给弹窗: 不等首块攒满阈值, 避免总量一直卡在 0B。
+                notifyDownloadProgress(0, total);
                 long bytes = saveToDownloads(conn.getInputStream(), name, type, total);
                 trace("DL", "ok bytes=" + bytes + " name=" + name);
                 runOnUiThread(() -> Toast.makeText(this, "已保存到下载目录：" + name, Toast.LENGTH_LONG).show());
@@ -561,22 +563,27 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 复制流并按阈值回推进度: 已知长度每 64KB 推一次, 未知长度每 128KB 推一次, 避免高频刷 JS。 */
+    /** 复制流并按阈值+时间节流回推进度: 已知长度每 64KB、未知长度每 128KB 推一次, 且间隔不短于 120ms, 避免高频刷 JS。 */
     private long copyStream(InputStream in, OutputStream out, long total) throws IOException {
         byte[] buf = new byte[8192];
         long done = 0;
         long lastNotify = 0;
+        long lastNotifyAt = SystemClock.uptimeMillis();
         long threshold = total > 0 ? 64L * 1024 : 128L * 1024;
         int n;
         while ((n = in.read(buf)) != -1) {
             out.write(buf, 0, n);
             done += n;
-            if (done - lastNotify >= threshold) {
+            long now = SystemClock.uptimeMillis();
+            if (done - lastNotify >= threshold && now - lastNotifyAt >= 120) {
                 lastNotify = done;
+                lastNotifyAt = now;
                 notifyDownloadProgress(done, total);
             }
         }
         out.flush();
+        // 收尾帧补齐到真实字节数, 结束前文本不滞后。
+        notifyDownloadProgress(done, total);
         return done;
     }
 
