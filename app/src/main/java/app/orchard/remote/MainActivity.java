@@ -511,6 +511,7 @@ public class MainActivity extends Activity {
         trace("DL", "start name=" + name + " url=" + target);
         liveExecutor.execute(() -> {
             HttpURLConnection conn = null;
+            final long h0 = SystemClock.uptimeMillis();
             try {
                 URL u = new URL(target);
                 conn = (HttpURLConnection) u.openConnection();
@@ -518,6 +519,7 @@ public class MainActivity extends Activity {
                 conn.setReadTimeout(20000);
                 conn.setInstanceFollowRedirects(true);
                 int code = conn.getResponseCode();
+                trace("DL", "head +" + (SystemClock.uptimeMillis() - h0) + "ms code=" + code);
                 if (code != HttpURLConnection.HTTP_OK) {
                     final String err = "HTTP " + code;
                     trace("DL", "fail " + err);
