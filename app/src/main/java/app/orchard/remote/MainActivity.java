@@ -84,6 +84,8 @@ public class MainActivity extends Activity {
     private AudioManager.OnAudioFocusChangeListener focusListener;
     /** 当前正在解析的源 id; 解析回包时比对, 丢弃切源期间的过期结果。 */
     private String pendingLiveId = "";
+    /** 待确认下载的附件信息: 经应用内 H5 弹窗确认后再落盘, 取消则丢弃。 */
+    private String pendingTarget, pendingName, pendingMime;
 
     /** 记一条时序打点: 进内存缓冲(截断 60 条)并同时写 logcat。 */
     private void trace(String tag, String msg) {
@@ -445,14 +447,45 @@ public class MainActivity extends Activity {
             return;
         }
         final String name = fileNameFrom(disposition, target, mime);
+        pendingTarget = target; pendingName = name; pendingMime = mime;
         runOnUiThread(() -> {
-            AlertDialog.Builder b = new AlertDialog.Builder(this);
-            b.setTitle("下载文件");
-            b.setMessage("将保存到下载目录：\n" + name);
-            b.setPositiveButton("下载", (d, w) -> startDownload(target, name, mime));
-            b.setNegativeButton("取消", null);
-            b.show();
+            // 优先唤起应用内 H5 弹窗确认; 页面钩子尚未注入时兜底原生确认框。
+            String js = "(function(){ if(window.__aerialConfirmDownload){"
+                    + "window.__aerialConfirmDownload(" + jsLiteral(name) + "); return true; } return false; })()";
+            contentWv.evaluateJavascript(js, v -> {
+                if (v == null || !"true".equals(v)) showNativeDownloadConfirm();
+            });
         });
+    }
+
+    /** 原生兜底确认框: 仅在 H5 弹窗钩子不可用时出现。 */
+    private void showNativeDownloadConfirm() {
+        if (pendingTarget == null) return;
+        final String target = pendingTarget, name = pendingName, type = pendingMime;
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle("下载文件");
+        b.setMessage("将保存到下载目录：\n" + name);
+        b.setPositiveButton("下载", (d, w) -> startDownload(target, name, type));
+        b.setNegativeButton("取消", null);
+        b.show();
+        pendingTarget = pendingName = pendingMime = null;
+    }
+
+    /** 把普通字符串转成 JS 字符串字面量, 供 evaluateJavascript 拼脚本。 */
+    private static String jsLiteral(String s) {
+        if (s == null) return "''";
+        StringBuilder sb = new StringBuilder("'");
+        for (char c : s.toCharArray()) {
+            switch (c) {
+                case '\\': sb.append("\\\\"); break;
+                case '\'': sb.append("\\'"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                default: sb.append(c);
+            }
+        }
+        return sb.append("'").toString();
     }
 
     /** 后台线程拉取并落盘: 29+ 走 MediaStore.Downloads, 28 及以下写公共下载目录。 */
@@ -886,6 +919,15 @@ public class MainActivity extends Activity {
         @android.webkit.JavascriptInterface
         public void stopLive() {
             runOnUiThread(() -> MainActivity.this.stopLivePlayback());
+        }
+
+        /** H5 下载弹窗结果回传: 确认才落盘, 取消丢弃待下载附件。 */
+        @android.webkit.JavascriptInterface
+        public void onDownloadConfirm(boolean ok) {
+            runOnUiThread(() -> {
+                if (ok && pendingTarget != null) startDownload(pendingTarget, pendingName, pendingMime);
+                pendingTarget = pendingName = pendingMime = null;
+            });
         }
     }
 
