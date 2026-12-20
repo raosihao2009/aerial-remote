@@ -435,6 +435,8 @@ public class MainActivity extends Activity {
      * 归一到明文 8790 端口绕开电视端自签 HTTPS; 拉取/落盘失败打点并 Toast 原因。
      */
     private void downloadInApp(String url, String disposition, String mime) {
+        final long t0 = SystemClock.uptimeMillis();
+        trace("DL", "enter " + url);
         final String target;
         try {
             Uri u = Uri.parse(url);
@@ -453,10 +455,12 @@ public class MainActivity extends Activity {
         final String name = fileNameFrom(disposition, target, mime);
         pendingTarget = target; pendingName = name; pendingMime = mime;
         runOnUiThread(() -> {
+            trace("DL", "ui-thread +" + (SystemClock.uptimeMillis() - t0) + "ms");
             // 优先唤起应用内 H5 弹窗确认; 页面钩子尚未注入时兜底原生确认框。
             String js = "(function(){ if(window.__aerialConfirmDownload){"
                     + "window.__aerialConfirmDownload(" + jsLiteral(name) + "); return true; } return false; })()";
             contentWv.evaluateJavascript(js, v -> {
+                trace("DL", "hook +" + (SystemClock.uptimeMillis() - t0) + "ms v=" + v);
                 if (v == null || !"true".equals(v)) showNativeDownloadConfirm();
             });
         });
@@ -521,8 +525,14 @@ public class MainActivity extends Activity {
                     notifyDownloadDone(false);
                     return;
                 }
-                long total = conn.getContentLength();
+                // 优先取自定义长度头; 标准 Content-Length 在个别连接复现下会被读成 -1, 取不到再兜底。
+                long total = -1;
+                String lenHdr = null;
+                try { lenHdr = conn.getHeaderField("X-Content-Length"); } catch (Exception ignore) {}
+                if (lenHdr != null && lenHdr.matches("\\d+")) total = Long.parseLong(lenHdr);
+                if (total < 0) total = conn.getContentLength();
                 if (total < 0) total = 0;
+                trace("DL", "len total=" + total + " hdr=" + lenHdr);
                 String type = (mime != null && !mime.isEmpty()) ? mime : conn.getContentType();
                 // 先把总量推给弹窗: 不等首块攒满阈值, 避免总量一直卡在 0B。
                 notifyDownloadProgress(0, total);
