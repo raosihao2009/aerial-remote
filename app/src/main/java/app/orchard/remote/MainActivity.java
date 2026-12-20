@@ -4,6 +4,7 @@ import android.animation.ArgbEvaluator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.app.DownloadManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -14,6 +15,7 @@ import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Build;
+import android.os.Environment;
 import android.os.SystemClock;
 import android.os.Vibrator;
 import android.os.VibrationEffect;
@@ -36,6 +38,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
     /** B 站手机客户端的包名。 */
@@ -181,12 +185,12 @@ public class MainActivity extends Activity {
                 }
             }
         });
-        // WebView 遇到附件响应默认什么都不做; 不挂这个监听器, 网页里点导出不会有任何反应。
-        // 套壳 WebView 自己不下载, 直接把链接交给系统浏览器: 浏览器能正常下完整份, 也能显示大小。
+        // 诊断/日志/备份附件: 在壳内交给系统 DownloadManager 落到公共下载目录, 不再跳浏览器;
+        // 下载服务不可用或落库失败时, 才回退成浏览器打开。
         contentWv.setDownloadListener(new DownloadListener() {
             @Override
             public void onDownloadStart(String url, String userAgent, String disposition, String mime, long length) {
-                openInBrowser(url);
+                downloadInApp(url, disposition, mime);
             }
         });
         contentWv.addJavascriptInterface(new ErrorBridge(), "Android");
@@ -404,6 +408,62 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             Toast.makeText(this, "没有可用的浏览器", Toast.LENGTH_SHORT).show();
         }
+    }
+
+    /** Content-Disposition 里的 filename 提取(可带引号也可不带)。 */
+    private static final Pattern DISP_FILENAME = Pattern.compile("filename=\"?([^\"]+?)\"?\\s*(;|$)");
+
+    /**
+     * 壳内下载: 诊断/日志/备份附件交给系统 DownloadManager 落到公共下载目录, 不再跳浏览器。
+     * 归一到明文 8790 端口, 绕开电视端自签 HTTPS 证书; 服务不可用或落库失败才回退浏览器。
+     */
+    private void downloadInApp(String url, String disposition, String mime) {
+        String target;
+        try {
+            Uri u = Uri.parse(url);
+            int port = u.getPort();
+            if ("https".equals(u.getScheme()) && port == 8791) port = 8790;
+            String host = u.getHost();
+            if (host == null) { openInBrowser(url); return; }
+            target = u.buildUpon()
+                    .scheme("http")
+                    .encodedAuthority(host + (port == -1 ? "" : ":" + port))
+                    .build().toString();
+
+            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            if (dm == null) { openInBrowser(url); return; }
+
+            String name = fileNameFrom(disposition, target, mime);
+            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(target));
+            if (mime != null && !mime.isEmpty()) req.setMimeType(mime);
+            req.setTitle(name);
+            req.setDescription("Aerial 遥控器导出文件");
+            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+            dm.enqueue(req);
+            Toast.makeText(this, "已开始下载: " + name, Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            openInBrowser(url);
+        }
+    }
+
+    /** 从响应头/路径/类型兜底拼出安全文件名, 去掉非法字符并限长。 */
+    private String fileNameFrom(String disposition, String url, String mime) {
+        String name = null;
+        if (disposition != null && !disposition.isEmpty()) {
+            Matcher m = DISP_FILENAME.matcher(disposition);
+            if (m.find()) name = m.group(1);
+        }
+        if (name == null || name.isEmpty()) {
+            String seg = Uri.parse(url).getLastPathSegment();
+            if (seg != null && !seg.isEmpty()) name = seg;
+        }
+        if (name == null || name.isEmpty()) name = "aerial-" + System.currentTimeMillis();
+        name = name.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+        if (name.length() > 80) name = name.substring(0, 80);
+        if (name.contains(".")) return name;
+        String ext = "application/zip".equals(mime) ? ".zip" : ".txt";
+        return name + ext;
     }
 
     // —— 直播取流解析: 壳只做无 CORS 限制的解析, 解码/显示全部放回网页内嵌 video + hls.js ——
