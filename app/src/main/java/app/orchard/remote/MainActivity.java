@@ -6,6 +6,7 @@ import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -31,6 +32,7 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.Button;
 import android.widget.Toast;
 
 import org.json.JSONArray;
@@ -86,6 +88,8 @@ public class MainActivity extends Activity {
     private String pendingLiveId = "";
     /** 待确认下载的附件信息: 经应用内 H5 弹窗确认后再落盘, 取消则丢弃。 */
     private String pendingTarget, pendingName, pendingMime;
+    /** 原生兜底确认框引用: 下载中置灰按钮, 结束后 dismiss; H5 链路为空。 */
+    private AlertDialog nativeDlDialog;
 
     /** 记一条时序打点: 进内存缓冲(截断 60 条)并同时写 logcat。 */
     private void trace(String tag, String msg) {
@@ -458,16 +462,26 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** 原生兜底确认框: 仅在 H5 弹窗钩子不可用时出现。 */
+    /** 原生兜底确认框: 仅在 H5 弹窗钩子不可用时出现。确认后不关框, 按钮置灰显示下载中, 结束后 dismiss。 */
     private void showNativeDownloadConfirm() {
         if (pendingTarget == null) return;
         final String target = pendingTarget, name = pendingName, type = pendingMime;
         AlertDialog.Builder b = new AlertDialog.Builder(this);
         b.setTitle("下载文件");
         b.setMessage("将保存到下载目录：\n" + name);
-        b.setPositiveButton("下载", (d, w) -> startDownload(target, name, type));
+        // listener 传 null 接管点击: 避免点一下自动 dismiss, 下载期间保持框在。
+        b.setPositiveButton("下载", null);
         b.setNegativeButton("取消", null);
-        b.show();
+        nativeDlDialog = b.create();
+        nativeDlDialog.show();
+        final Button pos = nativeDlDialog.getButton(DialogInterface.BUTTON_POSITIVE);
+        final Button neg = nativeDlDialog.getButton(DialogInterface.BUTTON_NEGATIVE);
+        pos.setOnClickListener(v -> {
+            pos.setEnabled(false); neg.setEnabled(false);
+            pos.setText("下载中...");
+            startDownload(target, name, type);
+        });
+        neg.setOnClickListener(v -> { nativeDlDialog.dismiss(); nativeDlDialog = null; });
         pendingTarget = pendingName = pendingMime = null;
     }
 
@@ -488,7 +502,7 @@ public class MainActivity extends Activity {
         return sb.append("'").toString();
     }
 
-    /** 后台线程拉取并落盘: 29+ 走 MediaStore.Downloads, 28 及以下写公共下载目录。 */
+    /** 后台线程拉取并落盘: 29+ 走 MediaStore.Downloads, 28 及以下写公共下载目录。进度回推 H5 弹窗, 结束关框。 */
     private void startDownload(final String target, final String name, final String mime) {
         trace("DL", "start name=" + name + " url=" + target);
         liveExecutor.execute(() -> {
@@ -504,23 +518,28 @@ public class MainActivity extends Activity {
                     final String err = "HTTP " + code;
                     trace("DL", "fail " + err);
                     runOnUiThread(() -> Toast.makeText(this, "下载失败：" + err, Toast.LENGTH_LONG).show());
+                    notifyDownloadDone(false);
                     return;
                 }
+                long total = conn.getContentLength();
+                if (total < 0) total = 0;
                 String type = (mime != null && !mime.isEmpty()) ? mime : conn.getContentType();
-                long bytes = saveToDownloads(conn.getInputStream(), name, type);
+                long bytes = saveToDownloads(conn.getInputStream(), name, type, total);
                 trace("DL", "ok bytes=" + bytes + " name=" + name);
                 runOnUiThread(() -> Toast.makeText(this, "已保存到下载目录：" + name, Toast.LENGTH_LONG).show());
+                notifyDownloadDone(true);
             } catch (Exception e) {
                 trace("DL", "err " + e.getClass().getSimpleName() + " " + e.getMessage());
                 runOnUiThread(() -> Toast.makeText(this, "下载失败：" + e.getClass().getSimpleName(), Toast.LENGTH_SHORT).show());
+                notifyDownloadDone(false);
             } finally {
                 if (conn != null) conn.disconnect();
             }
         });
     }
 
-    /** 把响应流写入下载目录, 返回写入字节数; 失败抛异常由上层兜底。 */
-    private long saveToDownloads(InputStream input, String name, String mime) throws IOException {
+    /** 把响应流写入下载目录, 返回写入字节数; 失败抛异常由上层兜底。total<=0 表示响应未给长度。 */
+    private long saveToDownloads(InputStream input, String name, String mime, long total) throws IOException {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ContentValues cv = new ContentValues();
             cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
@@ -530,7 +549,7 @@ public class MainActivity extends Activity {
             if (uri == null) throw new IOException("media insert failed");
             try (OutputStream out = getContentResolver().openOutputStream(uri);
                  InputStream in = input) {
-                return copyStream(in, out);
+                return copyStream(in, out, total);
             }
         }
         File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
@@ -538,20 +557,46 @@ public class MainActivity extends Activity {
         File f = new File(dir, name);
         try (OutputStream out = new FileOutputStream(f);
              InputStream in = new BufferedInputStream(input)) {
-            return copyStream(in, out);
+            return copyStream(in, out, total);
         }
     }
 
-    private long copyStream(InputStream in, OutputStream out) throws IOException {
+    /** 复制流并按阈值回推进度: 已知长度每 64KB 推一次, 未知长度每 128KB 推一次, 避免高频刷 JS。 */
+    private long copyStream(InputStream in, OutputStream out, long total) throws IOException {
         byte[] buf = new byte[8192];
-        long total = 0;
+        long done = 0;
+        long lastNotify = 0;
+        long threshold = total > 0 ? 64L * 1024 : 128L * 1024;
         int n;
         while ((n = in.read(buf)) != -1) {
             out.write(buf, 0, n);
-            total += n;
+            done += n;
+            if (done - lastNotify >= threshold) {
+                lastNotify = done;
+                notifyDownloadProgress(done, total);
+            }
         }
         out.flush();
-        return total;
+        return done;
+    }
+
+    /** 主线程回推下载进度给 H5 弹窗; 钩子缺失或页面为空时静默忽略。 */
+    private void notifyDownloadProgress(long done, long total) {
+        runOnUiThread(() -> {
+            if (contentWv == null) return;
+            contentWv.evaluateJavascript(
+                "(window.__aerialDownloadProgress && window.__aerialDownloadProgress(" + done + "," + total + "))", null);
+        });
+    }
+
+    /** 下载结束: 关原生兜底框并通知 H5 弹窗关闭; 结果 Toast 已在 startDownload 发出。 */
+    private void notifyDownloadDone(boolean ok) {
+        runOnUiThread(() -> {
+            if (nativeDlDialog != null) { nativeDlDialog.dismiss(); nativeDlDialog = null; }
+            if (contentWv != null) {
+                contentWv.evaluateJavascript("(window.__aerialDownloadDone && window.__aerialDownloadDone())", null);
+            }
+        });
     }
 
     /** 从响应头/路径/类型兜底拼出安全文件名, 去掉非法字符并限长。 */
