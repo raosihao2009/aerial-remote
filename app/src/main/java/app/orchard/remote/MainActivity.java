@@ -12,6 +12,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.media.AudioManager;
 import android.net.Uri;
@@ -22,6 +23,7 @@ import android.os.SystemClock;
 import android.os.Vibrator;
 import android.os.VibrationEffect;
 import android.provider.MediaStore;
+import android.provider.DocumentsContract;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.DownloadListener;
@@ -102,11 +104,21 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> fileCb;
     private String sheetMode = "add";
     private static final int FILE_REQ = 200;
+    private static final int DIR_REQ = 201;
+    /** 自定义下载目录: SAF 树 Uri + 展示名, 持久化到 SharedPreferences; 为空表示用系统下载目录。 */
+    private Uri pendingDirUri;
+    private String pendingDirLabel = "";
+    private static final String PREF_DIR_URI = "dl_dir_uri";
+    private static final String PREF_DIR_LABEL = "dl_dir_label";
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         sp = getSharedPreferences("devices", MODE_PRIVATE);
+        String savedDir = sp.getString(PREF_DIR_URI, "");
+        if (!savedDir.isEmpty()) {
+            try { pendingDirUri = Uri.parse(savedDir); pendingDirLabel = sp.getString(PREF_DIR_LABEL, ""); } catch (Exception e) { pendingDirUri = null; }
+        }
         root = new FrameLayout(this);
 
         contentWv = new WebView(this) {
@@ -483,7 +495,7 @@ public class MainActivity extends Activity {
         pos.setOnClickListener(v -> {
             pos.setEnabled(false); neg.setEnabled(false);
             pos.setText("下载中...");
-            startDownload(target, name, type);
+            startDownload(target, name, type, null);
         });
         neg.setOnClickListener(v -> { nativeDlDialog.dismiss(); nativeDlDialog = null; });
         pendingTarget = pendingName = pendingMime = null;
@@ -506,8 +518,8 @@ public class MainActivity extends Activity {
         return sb.append("'").toString();
     }
 
-    /** 后台线程拉取并落盘: 29+ 走 MediaStore.Downloads, 28 及以下写公共下载目录。进度回推 H5 弹窗, 结束关框。 */
-    private void startDownload(final String target, final String name, final String mime) {
+    /** 后台线程拉取并落盘: 29+ 走 MediaStore.Downloads, 28 及以下写公共下载目录; 传了自定义目录则写 SAF 树。 */
+    private void startDownload(final String target, final String name, final String mime, final Uri dirUri) {
         trace("DL", "start name=" + name + " url=" + target);
         liveExecutor.execute(() -> {
             HttpURLConnection conn = null;
@@ -538,9 +550,10 @@ public class MainActivity extends Activity {
                 String type = (mime != null && !mime.isEmpty()) ? mime : conn.getContentType();
                 // 先把总量推给弹窗: 不等首块攒满阈值, 避免总量一直卡在 0B。
                 notifyDownloadProgress(0, total);
-                long bytes = saveToDownloads(conn.getInputStream(), name, type, total);
+                long bytes = saveToDownloads(conn.getInputStream(), name, type, total, dirUri);
                 trace("DL", "ok bytes=" + bytes + " name=" + name);
-                runOnUiThread(() -> Toast.makeText(this, "已保存到下载目录：" + name, Toast.LENGTH_LONG).show());
+                String savedTo = dirUri != null ? ("已保存到：" + pendingDirLabel + "/" + name) : ("已保存到下载目录：" + name);
+                runOnUiThread(() -> Toast.makeText(this, savedTo, Toast.LENGTH_LONG).show());
                 notifyDownloadDone(true);
             } catch (Exception e) {
                 trace("DL", "err " + e.getClass().getSimpleName() + " " + e.getMessage());
@@ -552,8 +565,31 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** 读取 SAF 目录树的展示名(文档显示名), 取不到退回路径末段; 用于弹窗副标题与 Toast。 */
+    private String treeLabel(Uri tree) {
+        try {
+            Uri doc = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
+            Cursor c = getContentResolver().query(doc, new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null);
+            if (c != null) {
+                try { if (c.moveToFirst()) return c.getString(0); } finally { c.close(); }
+            }
+        } catch (Exception e) { trace("DL", "label err=" + e); }
+        String seg = tree.getLastPathSegment();
+        return seg == null ? "自定义目录" : seg;
+    }
+
     /** 把响应流写入下载目录, 返回写入字节数; 失败抛异常由上层兜底。total<=0 表示响应未给长度。 */
-    private long saveToDownloads(InputStream input, String name, String mime, long total) throws IOException {
+    private long saveToDownloads(InputStream input, String name, String mime, long total, Uri dirUri) throws IOException {
+        if (dirUri != null) {
+            // 自定义目录: 通过 DocumentsContract 写入 SAF 树; 流重新包一层 BufferedInputStream 便于分片读。
+            Uri doc = DocumentsContract.buildDocumentUriUsingTree(dirUri, DocumentsContract.getTreeDocumentId(dirUri));
+            Uri child = DocumentsContract.createDocument(getContentResolver(), doc, mime != null ? mime : "application/octet-stream", name);
+            if (child == null) throw new IOException("saf create failed");
+            try (OutputStream out = getContentResolver().openOutputStream(child);
+                 InputStream in = new BufferedInputStream(input)) {
+                return copyStream(in, out, total);
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ContentValues cv = new ContentValues();
             cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
@@ -987,10 +1023,37 @@ public class MainActivity extends Activity {
 
         /** H5 下载弹窗结果回传: 确认才落盘, 取消丢弃待下载附件。 */
         @android.webkit.JavascriptInterface
-        public void onDownloadConfirm(boolean ok) {
+        public void onDownloadConfirm(boolean ok) { onDownloadConfirm(ok, ""); }
+
+        /** H5 下载弹窗结果回传(带自定义目录 Uri; 空串表示用已持久化目录或系统下载目录)。 */
+        @android.webkit.JavascriptInterface
+        public void onDownloadConfirm(boolean ok, String dirUri) {
             runOnUiThread(() -> {
-                if (ok && pendingTarget != null) startDownload(pendingTarget, pendingName, pendingMime);
+                Uri dir = pendingDirUri;
+                if (dirUri != null && !dirUri.isEmpty()) {
+                    try { dir = Uri.parse(dirUri); } catch (Exception e) { dir = pendingDirUri; }
+                }
+                if (ok && pendingTarget != null) startDownload(pendingTarget, pendingName, pendingMime, dir);
                 pendingTarget = pendingName = pendingMime = null;
+            });
+        }
+
+        /** H5 打开弹窗时取已持久化的自定义目录: "uri|label", 空表示系统下载目录。 */
+        @android.webkit.JavascriptInterface
+        public String getDownloadDir() {
+            if (pendingDirUri == null) return "";
+            return pendingDirUri.toString() + "|" + pendingDirLabel;
+        }
+
+        /** H5 触发系统文件管理选择下载目录(SAF 目录树); 选中后回推 __aerialDownloadDirPicked。 */
+        @android.webkit.JavascriptInterface
+        public void pickDownloadDir() {
+            runOnUiThread(() -> {
+                try {
+                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    startActivityForResult(i, DIR_REQ);
+                } catch (Exception e) { trace("DL", "dir picker err=" + e); }
             });
         }
     }
@@ -1027,6 +1090,27 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == DIR_REQ) {
+            if (res == RESULT_OK && data != null && data.getData() != null) {
+                Uri tree = data.getData();
+                try {
+                    getContentResolver().takePersistableUriPermission(tree,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                } catch (Exception e) { trace("DL", "persist perm err=" + e); }
+                pendingDirUri = tree;
+                pendingDirLabel = treeLabel(tree);
+                sp.edit().putString(PREF_DIR_URI, tree.toString()).putString(PREF_DIR_LABEL, pendingDirLabel).apply();
+                final String uri = tree.toString(), label = pendingDirLabel;
+                runOnUiThread(() -> {
+                    if (contentWv != null) {
+                        contentWv.evaluateJavascript(
+                            "(window.__aerialDownloadDirPicked && window.__aerialDownloadDirPicked("
+                            + jsLiteral(uri) + ", " + jsLiteral(label) + "))", null);
+                    }
+                });
+            }
+            return;
+        }
         if (req == FILE_REQ && fileCb != null) {
             Uri[] result = null;
             if (res == RESULT_OK && data != null) {
