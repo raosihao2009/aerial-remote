@@ -564,7 +564,9 @@ public class MainActivity extends Activity {
                 notifyDownloadDone(true);
             } catch (Exception e) {
                 trace("DL", "err " + e.getClass().getSimpleName() + " " + e.getMessage());
-                runOnUiThread(() -> Toast.makeText(this, "下载失败：" + e.getClass().getSimpleName(), Toast.LENGTH_SHORT).show());
+                for (StackTraceElement s : e.getStackTrace()) trace("DL", "  at " + s);
+                String msg = e.getMessage() == null || e.getMessage().isEmpty() ? e.getClass().getSimpleName() : e.getMessage();
+                runOnUiThread(() -> Toast.makeText(this, "下载失败：" + msg, Toast.LENGTH_SHORT).show());
                 notifyDownloadDone(false);
             } finally {
                 if (conn != null) conn.disconnect();
@@ -585,22 +587,30 @@ public class MainActivity extends Activity {
         return seg == null ? "自定义目录" : seg;
     }
 
-    /** 把响应流写入下载目录, 返回写入字节数; 失败抛异常由上层兜底。total<=0 表示响应未给长度。 */
-    private long saveToDownloads(InputStream input, String name, String mime, long total, Uri dirUri) throws IOException {
+    /** 把响应流写入下载目录, 返回写入字节数; 失败抛异常由上层兜底。total<=0 表示响应未给长度。
+     *  目标逐级选: 用户 SAF 目录 → 系统下载集合(Q+)/公共下载目录(29-); SAF 失效可换系统目录,
+     *  目录创建在读取流之前完成, 不会留下半截文件。 */
+    private long saveToDownloads(InputStream input, String name, String mime, long total, Uri dirUri) throws Exception {
+        String type = mime != null ? mime : "application/octet-stream";
+        // 目标 1: 用户选的 SAF 目录。
         if (dirUri != null) {
-            // 自定义目录: 通过 DocumentsContract 写入 SAF 树; 流重新包一层 BufferedInputStream 便于分片读。
-            Uri doc = DocumentsContract.buildDocumentUriUsingTree(dirUri, DocumentsContract.getTreeDocumentId(dirUri));
-            Uri child = DocumentsContract.createDocument(getContentResolver(), doc, mime != null ? mime : "application/octet-stream", name);
-            if (child == null) throw new IOException("saf create failed");
-            try (OutputStream out = getContentResolver().openOutputStream(child);
-                 InputStream in = new BufferedInputStream(input)) {
-                return copyStream(in, out, total);
+            try {
+                Uri doc = DocumentsContract.buildDocumentUriUsingTree(dirUri, DocumentsContract.getTreeDocumentId(dirUri));
+                Uri child = DocumentsContract.createDocument(getContentResolver(), doc, type, name);
+                if (child == null) throw new IOException("saf create failed");
+                try (OutputStream out = getContentResolver().openOutputStream(child);
+                     InputStream in = new BufferedInputStream(input)) {
+                    return copyStream(in, out, total);
+                }
+            } catch (Exception safErr) {
+                trace("DL", "saf 不可用, 换系统目录: " + safErr.getClass().getSimpleName() + " " + safErr.getMessage());
             }
         }
+        // 目标 2: 系统下载集合(Q+)/公共下载目录(29 及以下)。
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ContentValues cv = new ContentValues();
             cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
-            cv.put(MediaStore.Downloads.MIME_TYPE, mime != null ? mime : "application/octet-stream");
+            cv.put(MediaStore.Downloads.MIME_TYPE, type);
             cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
             Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
             if (uri == null) throw new IOException("media insert failed");
