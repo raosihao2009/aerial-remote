@@ -361,6 +361,10 @@ public class MainActivity extends Activity {
      */
     private void setBarDim(boolean on, boolean withMask) {
         final long t0 = SystemClock.uptimeMillis();
+        // 等待窗→确认窗是复用同一张弹窗的同窗切换, H5 会再通知一次 dim(true)。若已处于压暗态,
+        // 这里再走一遍会把 dimMask 的 alpha 重置 0 重新 300ms 淡入、状态栏色动画从头跑, 顶部设备栏肉眼闪白一下。
+        // 已压暗就直接保持当前 mask/状态栏状态, 不重复动画; 关闭(on=false)路径不受影响。
+        if (on && h5SheetOpen) { return; }
         h5SheetOpen = on;
         if (barColorAnim != null) barColorAnim.cancel();
         int from = getWindow().getStatusBarColor();
