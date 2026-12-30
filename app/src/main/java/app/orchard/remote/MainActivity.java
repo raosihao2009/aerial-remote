@@ -606,21 +606,34 @@ public class MainActivity extends Activity {
                 trace("DL", "saf 不可用, 换系统目录: " + safErr.getClass().getSimpleName() + " " + safErr.getMessage());
             }
         }
-        // 目标 2: 系统下载集合(Q+)/公共下载目录(29 及以下)。
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ContentValues cv = new ContentValues();
-            cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
-            cv.put(MediaStore.Downloads.MIME_TYPE, type);
-            cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
-            Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
-            if (uri == null) throw new IOException("media insert failed");
-            try (OutputStream out = getContentResolver().openOutputStream(uri);
-                 InputStream in = input) {
+        // 目标 2: 系统下载集合(Q+)/公共下载目录(29 及以下); 受限/权限失败抛错后回退目标 3。
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                cv.put(MediaStore.Downloads.MIME_TYPE, type);
+                cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                if (uri == null) throw new IOException("media insert failed");
+                try (OutputStream out = getContentResolver().openOutputStream(uri);
+                     InputStream in = input) {
+                    return copyStream(in, out, total);
+                }
+            }
+            File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            if (!dir.exists() && !dir.mkdirs()) throw new IOException("dir unavailable");
+            File f = new File(dir, name);
+            try (OutputStream out = new FileOutputStream(f);
+                 InputStream in = new BufferedInputStream(input)) {
                 return copyStream(in, out, total);
             }
+        } catch (Exception sysErr) {
+            trace("DL", "系统目录不可用, 回退内部目录: " + sysErr.getClass().getSimpleName() + " " + sysErr.getMessage());
         }
-        File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        if (!dir.exists() && !dir.mkdirs()) throw new IOException("dir unavailable");
+        // 目标 3: 内部私有下载目录, 不依赖任何外部存储权限; 外部存储受限也能落盘。
+        File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+        if (dir == null) dir = getFilesDir();
+        if (!dir.exists() && !dir.mkdirs()) throw new IOException("internal dir unavailable");
         File f = new File(dir, name);
         try (OutputStream out = new FileOutputStream(f);
              InputStream in = new BufferedInputStream(input)) {
