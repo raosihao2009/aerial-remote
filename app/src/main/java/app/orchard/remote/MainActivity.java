@@ -451,7 +451,7 @@ public class MainActivity extends Activity {
      */
     private void downloadInApp(String url, String disposition, String mime) {
         final long t0 = SystemClock.uptimeMillis();
-        trace("DL", "enter " + url);
+        trace("DL", "enter uptime=" + t0 + " " + url);
         final String target;
         try {
             Uri u = Uri.parse(url);
@@ -955,6 +955,13 @@ public class MainActivity extends Activity {
         public void dim(final boolean on) {
             trace("H5", "dim bridge on=" + on + " thread=" + Thread.currentThread().getName());
             runOnUiThread(new Runnable() { public void run() { setBarDim(on); } });
+        }
+
+        /** 下载链路分段打点: H5 点下载按钮时刻回传, 与 onDownloadStart enter 同一 uptime 时钟对齐,
+         *  量 WebView 等附件响应头那段延迟(h5-click → enter)。 */
+        @android.webkit.JavascriptInterface
+        public void dlMark(final String tag) {
+            trace("DL", tag + " uptime=" + SystemClock.uptimeMillis());
         }
 
         /** 回传壳侧状态栏/弹窗开合时序打点, 供前端诊断面板收集排查滞后根因。 */
