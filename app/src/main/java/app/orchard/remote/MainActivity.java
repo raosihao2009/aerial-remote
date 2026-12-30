@@ -10,6 +10,7 @@ import android.content.DialogInterface;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -114,6 +115,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        // 遥控器壳固定竖屏: 不跟随重力旋转, 系统才不会在界面上亮出自带的横竖屏切换悬浮球。
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         sp = getSharedPreferences("devices", MODE_PRIVATE);
         String savedDir = sp.getString(PREF_DIR_URI, "");
         if (!savedDir.isEmpty()) {
